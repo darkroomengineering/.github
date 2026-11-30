@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   check:
-    # Private repos read the org CI_RUNNER variable and run on darky-body for free.
+    # Private repos read the org CI_RUNNER variable and run on the macOS "ci" self-hosted runner for free.
     # Public repos cannot read it and stay on hosted Linux, which is free for them.
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 30
