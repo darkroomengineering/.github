@@ -142,12 +142,31 @@ jobs:
     env:
       BUN_CI_STEP: lint
     steps:
+      - &prepare-hosted
+        name: Prepare temporary runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          if ! git config --global checkout.thresholdForParallelism 1000 || ! git config --global checkout.workers 4; then
+            echo "::notice::Keeping the image's Git checkout settings"
+          fi
+
+          # Only tune a disposable Ubuntu VM whose workspace is on its ext4 root.
+          if [[ "$RUNNER_OS" != Linux ]] || ! grep -qx 'ID=ubuntu' /etc/os-release; then exit 0; fi
+          if [[ $(findmnt -rn -t ext4 -o TARGET -T "$GITHUB_WORKSPACE") != / ]]; then exit 0; fi
+          if findmnt -rn -o OPTIONS -T "$GITHUB_WORKSPACE" | grep -Eq '(^|,)discard(,|$)'; then
+            sudo -n mount -o remount,nodiscard / || echo "::notice::Keeping the image's discard setting"
+          fi
+          # Give temporary build files more time in memory. Keep periodic writeback active.
+          sudo -n sysctl -w vm.dirty_ratio=40 vm.dirty_background_ratio=20 vm.dirty_expire_centisecs=6000 ||
+            echo "::notice::The runner could not apply all writeback settings"
+
       # Blobless with full history on pull requests: commits and trees for the diff against the base
       # branch, file contents only for the checkout. The diff needs no blobs, so no credentials stay.
+      # A depth-one fetch needs every blob in its single tree. Request them in the same round trip.
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          filter: blob:none
+          filter: ${{ github.event_name == 'pull_request' && 'blob:none' || '' }}
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
           persist-credentials: false
 
@@ -214,9 +233,10 @@ jobs:
           bun-version: ${{ inputs.bun-version }}
           bun-version-file: ${{ inputs.bun-version == '' && 'package.json' || '' }}
 
+      # The studio runners keep their Bun download cache between jobs.
       - &install-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.scope.outputs.run == 'true'
+        if: steps.scope.outputs.run == 'true' && runner.environment == 'github-hosted'
         with:
           path: ~/.bun/install/cache
           key: bun-ci-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'bun.lockb') }}
@@ -246,6 +266,7 @@ jobs:
     env:
       BUN_CI_STEP: typecheck
     steps:
+      - *prepare-hosted
       - *checkout
       - *scope
       - *setup-bun
@@ -266,6 +287,7 @@ jobs:
     env:
       BUN_CI_STEP: build
     steps:
+      - *prepare-hosted
       - *checkout
       - *scope
       - *setup-bun
@@ -292,6 +314,7 @@ jobs:
         # Expressions have no range function; index 0 is unused so `shards` indexes directly.
         shard: ${{ fromJSON('[[1],[1],[1,2],[1,2,3],[1,2,3,4],[1,2,3,4,5],[1,2,3,4,5,6],[1,2,3,4,5,6,7],[1,2,3,4,5,6,7,8]]')[inputs.shards] }}
     steps:
+      - *prepare-hosted
       - *checkout
       - *scope
       - *setup-bun
@@ -377,16 +400,11 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
+      - *prepare-hosted
       - *checkout
       - *scope
       - *setup-bun
-      # A self-hosted runner keeps ~/.bun/install/cache between runs; GitHub-hosted ones need the cache.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.scope.outputs.run == 'true' && !contains(inputs.runs-on, 'self-hosted')
-        with:
-          path: ~/.bun/install/cache
-          key: bun-ci-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'bun.lockb') }}
-          restore-keys: bun-ci-install-${{ runner.os }}-
+      - *install-cache
       - *install
       - *setup
       - *restore-timings
