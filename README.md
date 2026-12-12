@@ -96,6 +96,18 @@ How it runs:
 - **Every other event** runs everything. Full runs save per-file test times to the
   Actions cache, and pull requests read the times their base branch saved.
 
+Pull requests fetch history for the base comparison and download file contents
+on demand. Other events fetch a single commit with its files in one request.
+On GitHub-hosted runners, Git uses four checkout workers for 1,000 or more files.
+On disposable Ubuntu VMs with the workspace on the ext4 root, the workflow
+also disables synchronous discard when enabled and allows more temporary writes
+to stay in memory. It leaves periodic writeback active. A restricted image
+can decline these settings without blocking CI.
+
+Both Bun CI and the default-branch gate reuse the local Bun download cache
+on self-hosted runners. GitHub-hosted jobs restore it from Actions. Both paths
+install with the frozen lockfile. Test timing data stays shared between runners.
+
 The called workflow sets its own concurrency group, so callers should not set one on
 the job that calls it.
 

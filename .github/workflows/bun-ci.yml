@@ -142,6 +142,24 @@ jobs:
     env:
       BUN_CI_STEP: lint
     steps:
+      - &prepare-hosted
+        name: Prepare temporary runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          if ! git config --global checkout.thresholdForParallelism 1000 || ! git config --global checkout.workers 4; then
+            echo "::notice::Keeping the image's Git checkout settings"
+          fi
+
+          # Only tune a disposable Ubuntu VM whose workspace is on its ext4 root.
+          if [[ "$RUNNER_OS" != Linux ]] || ! grep -qx 'ID=ubuntu' /etc/os-release; then exit 0; fi
+          if [[ $(findmnt -rn -t ext4 -o TARGET -T "$GITHUB_WORKSPACE") != / ]]; then exit 0; fi
+          if findmnt -rn -o OPTIONS -T "$GITHUB_WORKSPACE" | grep -Eq '(^|,)discard(,|$)'; then
+            sudo -n mount -o remount,nodiscard / || echo "::notice::Keeping the image's discard setting"
+          fi
+          # Give temporary build files more time in memory. Keep periodic writeback active.
+          sudo -n sysctl -w vm.dirty_ratio=40 vm.dirty_background_ratio=20 vm.dirty_expire_centisecs=6000 ||
+            echo "::notice::The runner could not apply all writeback settings"
+
       # Blobless with full history on pull requests: commits and trees for the diff against the base
       # branch, file contents only for the checkout. The diff needs no blobs, so no credentials stay.
       # A depth-one fetch needs every blob in its single tree. Request them in the same round trip.
@@ -248,6 +266,7 @@ jobs:
     env:
       BUN_CI_STEP: typecheck
     steps:
+      - *prepare-hosted
       - *checkout
       - *scope
       - *setup-bun
@@ -268,6 +287,7 @@ jobs:
     env:
       BUN_CI_STEP: build
     steps:
+      - *prepare-hosted
       - *checkout
       - *scope
       - *setup-bun
@@ -294,6 +314,7 @@ jobs:
         # Expressions have no range function; index 0 is unused so `shards` indexes directly.
         shard: ${{ fromJSON('[[1],[1],[1,2],[1,2,3],[1,2,3,4],[1,2,3,4,5],[1,2,3,4,5,6],[1,2,3,4,5,6,7],[1,2,3,4,5,6,7,8]]')[inputs.shards] }}
     steps:
+      - *prepare-hosted
       - *checkout
       - *scope
       - *setup-bun
@@ -379,6 +400,7 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
+      - *prepare-hosted
       - *checkout
       - *scope
       - *setup-bun
