@@ -144,10 +144,11 @@ jobs:
     steps:
       # Blobless with full history on pull requests: commits and trees for the diff against the base
       # branch, file contents only for the checkout. The diff needs no blobs, so no credentials stay.
+      # A depth-one fetch needs every blob in its single tree. Request them in the same round trip.
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          filter: blob:none
+          filter: ${{ github.event_name == 'pull_request' && 'blob:none' || '' }}
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
           persist-credentials: false
 
