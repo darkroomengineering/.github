@@ -84,8 +84,9 @@ jobs:
         with:
           bun-version: ${{ steps.detect.outputs.bun-version }}
 
+      # The studio runners keep their Bun download cache between jobs.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.detect.outputs.kind == 'bun'
+        if: steps.detect.outputs.kind == 'bun' && runner.environment == 'github-hosted'
         with:
           path: ~/.bun/install/cache
           key: ci-gate-bun-${{ runner.os }}-${{ hashFiles('bun.lock', 'bun.lockb') }}

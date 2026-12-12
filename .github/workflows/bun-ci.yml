@@ -214,9 +214,10 @@ jobs:
           bun-version: ${{ inputs.bun-version }}
           bun-version-file: ${{ inputs.bun-version == '' && 'package.json' || '' }}
 
+      # The studio runners keep their Bun download cache between jobs.
       - &install-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.scope.outputs.run == 'true'
+        if: steps.scope.outputs.run == 'true' && runner.environment == 'github-hosted'
         with:
           path: ~/.bun/install/cache
           key: bun-ci-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'bun.lockb') }}
@@ -380,13 +381,7 @@ jobs:
       - *checkout
       - *scope
       - *setup-bun
-      # A self-hosted runner keeps ~/.bun/install/cache between runs; GitHub-hosted ones need the cache.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.scope.outputs.run == 'true' && !contains(inputs.runs-on, 'self-hosted')
-        with:
-          path: ~/.bun/install/cache
-          key: bun-ci-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'bun.lockb') }}
-          restore-keys: bun-ci-install-${{ runner.os }}-
+      - *install-cache
       - *install
       - *setup
       - *restore-timings
