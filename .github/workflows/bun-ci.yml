@@ -490,11 +490,19 @@ jobs:
           if [ ! -f bun.lock ] && [ ! -f bun.lockb ]; then
             run=false
             echo "::notice::Skipping the audit: no bun.lock at the repository root."
-          elif [ "$GITHUB_EVENT_NAME" = pull_request ] &&
-            git diff --quiet "origin/$GITHUB_BASE_REF...HEAD" -- \
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            if git diff --quiet "origin/$GITHUB_BASE_REF...HEAD" -- \
               package.json '*/package.json' bun.lock bun.lockb '*/bun.lock' '*/bun.lockb'; then
-            run=false
-            echo "::notice::Skipping the audit: this pull request changes no manifest or lockfile."
+              diff=0
+            else
+              diff=$?
+            fi
+            if [ "$diff" -eq 0 ]; then
+              run=false
+              echo "::notice::Skipping the audit: this pull request changes no manifest or lockfile."
+            elif [ "$diff" -gt 1 ]; then
+              echo "::notice::Could not compare with the base branch, so auditing anyway."
+            fi
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
 
@@ -504,23 +512,33 @@ jobs:
       - name: Audit
         if: steps.scope.outputs.run == 'true'
         run: |
-          report="$RUNNER_TEMP/bun-audit.txt"
-          if bun audit > "$report" 2>&1; then status=0; else status=$?; fi
-          {
-            echo '### bun audit'
-            echo '```'
-            cat "$report"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$status" -ne 0 ]; then
-            json=$(bun audit --json 2> /dev/null) || true
-            # Advisory text is outside data: escape it so it can't end the command or start another.
-            if ! jq -er '
-              def data: gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A");
-              def prop: data | gsub(":"; "%3A") | gsub(","; "%2C");
-              [to_entries[] | .key as $pkg | .value[] |
-                "::warning title=\("bun audit (\($pkg))" | prop)::\("\(.severity): \(.title) \(.url)" | data)"]
-              | unique | .[]' <<< "$json"; then
-              echo "::warning title=bun audit::bun audit exited with $status. The run summary has its output."
-            fi
+          # One audit feeds both the warnings and the summary, so they always agree.
+          errors="$RUNNER_TEMP/bun-audit.err"
+          if json=$(bun audit --json 2> "$errors"); then status=0; else status=$?; fi
+          if ! jq -e 'type == "object"' <<< "$json" > /dev/null 2>&1; then
+            {
+              echo '### bun audit'
+              echo "bun audit exited with $status and returned no report:"
+              echo '```'
+              cat "$errors"
+              printf '%s\n' "$json"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=bun audit::bun audit exited with $status and returned no report. The run summary has its output."
+            exit 0
           fi
+          # Advisory text is outside data: escape it so it can't end the command or start another.
+          jq -r '
+            def data: gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A");
+            def prop: data | gsub(":"; "%3A") | gsub(","; "%2C");
+            [to_entries[] | .key as $pkg | .value[] |
+              "::warning title=\("bun audit (\($pkg))" | prop)::\("\(.severity): \(.title) \(.url)" | data)"]
+            | unique | .[]' <<< "$json"
+          jq -r '
+            def cell: gsub("[\r\n]"; " ") | gsub("\\|"; "\\|");
+            [to_entries[] | .key as $pkg | .value[] |
+              "| \($pkg | cell) | \(.severity | cell) | [\(.title | cell)](\(.url | cell)) |"] | unique
+            | if length == 0 then "### bun audit\n\nNo known advisories."
+              else "### bun audit\n\n| Package | Severity | Advisory |\n|---|---|---|\n" + join("\n") +
+                "\n\nRun `bun audit` locally to see which dependencies pull each package in."
+              end' <<< "$json" >> "$GITHUB_STEP_SUMMARY"
