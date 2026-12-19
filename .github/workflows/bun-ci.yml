@@ -11,6 +11,8 @@ name: bun-ci
 # Pull requests skip steps whose paths did not change and run only the tests the diff can reach
 # (`bun test --changed`). Every other event runs everything. Full runs record per-file test times in
 # the Actions cache, and the next run balances its shards with them.
+#
+# A separate `audit` job lists `bun audit` advisories as warnings and never fails the run.
 
 on:
   workflow_call:
@@ -63,6 +65,10 @@ on:
         description: Extra git pathspecs, one per line, that make a pull request run every test, such as fixtures that tests read from disk. Manifests, lockfiles, tsconfig, bunfig and .github are always included.
         type: string
         default: ""
+      audit:
+        description: List known advisories for the root lockfile with `bun audit`, as warnings and in the run summary. Never fails the run. Pull requests audit only when they change a manifest or lockfile.
+        type: boolean
+        default: true
       id:
         description: Names this call's timings cache, artifacts and concurrency groups. Set it when one workflow calls bun-ci more than once.
         type: string
@@ -460,3 +466,54 @@ jobs:
         with:
           path: ${{ env.BUN_CI_TIMINGS }}
           key: bun-ci-timings-${{ inputs.id }}-${{ runner.os }}-${{ github.sha }}
+
+  # Report only: a new advisory reaches the database without any change to the repository, so a
+  # failing audit would turn every open pull request red at once. A pull request audits only when it
+  # changes a manifest or lockfile; every other event audits the branch as it is.
+  audit:
+    needs: settle
+    if: >-
+      !cancelled() && (needs.settle.result == 'success' || needs.settle.result == 'skipped') &&
+      inputs.audit
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 10
+    steps:
+      - *prepare-hosted
+      - *checkout
+
+      - name: Scope
+        id: scope
+        run: |
+          run=true
+          if [ ! -f bun.lock ] && [ ! -f bun.lockb ]; then
+            run=false
+            echo "::notice::Skipping the audit: no bun.lock at the repository root."
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ] &&
+            git diff --quiet "origin/$GITHUB_BASE_REF...HEAD" -- \
+              package.json '*/package.json' bun.lock bun.lockb '*/bun.lock'; then
+            run=false
+            echo "::notice::Skipping the audit: this pull request changes no manifest or lockfile."
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+      - *setup-bun
+
+      # `bun audit` reads the lockfile, so it needs no install.
+      - name: Audit
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          report="$RUNNER_TEMP/bun-audit.txt"
+          if bun audit > "$report" 2>&1; then status=0; else status=$?; fi
+          {
+            echo '### bun audit'
+            echo '```'
+            cat "$report"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ]; then
+            json=$(bun audit --json 2> /dev/null) || true
+            if ! jq -er '[to_entries[] | .key as $pkg | .value[] |
+              "::warning title=bun audit (\($pkg))::\(.severity): \(.title) \(.url)"] | unique | .[]' <<< "$json"; then
+              echo "::warning title=bun audit::bun audit exited with $status. The run summary has its output."
+            fi
+          fi
