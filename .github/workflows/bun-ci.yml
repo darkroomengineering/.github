@@ -477,6 +477,8 @@ jobs:
       inputs.audit
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 10
+    # A checkout, setup or timeout failure here must not fail the caller's run either.
+    continue-on-error: true
     steps:
       - *prepare-hosted
       - *checkout
@@ -490,7 +492,7 @@ jobs:
             echo "::notice::Skipping the audit: no bun.lock at the repository root."
           elif [ "$GITHUB_EVENT_NAME" = pull_request ] &&
             git diff --quiet "origin/$GITHUB_BASE_REF...HEAD" -- \
-              package.json '*/package.json' bun.lock bun.lockb '*/bun.lock'; then
+              package.json '*/package.json' bun.lock bun.lockb '*/bun.lock' '*/bun.lockb'; then
             run=false
             echo "::notice::Skipping the audit: this pull request changes no manifest or lockfile."
           fi
