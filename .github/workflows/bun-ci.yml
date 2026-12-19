@@ -514,8 +514,13 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "$status" -ne 0 ]; then
             json=$(bun audit --json 2> /dev/null) || true
-            if ! jq -er '[to_entries[] | .key as $pkg | .value[] |
-              "::warning title=bun audit (\($pkg))::\(.severity): \(.title) \(.url)"] | unique | .[]' <<< "$json"; then
+            # Advisory text is outside data: escape it so it can't end the command or start another.
+            if ! jq -er '
+              def data: gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A");
+              def prop: data | gsub(":"; "%3A") | gsub(","; "%2C");
+              [to_entries[] | .key as $pkg | .value[] |
+                "::warning title=\("bun audit (\($pkg))" | prop)::\("\(.severity): \(.title) \(.url)" | data)"]
+              | unique | .[]' <<< "$json"; then
               echo "::warning title=bun audit::bun audit exited with $status. The run summary has its output."
             fi
           fi
