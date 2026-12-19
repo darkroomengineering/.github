@@ -515,7 +515,10 @@ jobs:
           # One audit feeds both the warnings and the summary, so they always agree.
           errors="$RUNNER_TEMP/bun-audit.err"
           if json=$(bun audit --json 2> "$errors"); then status=0; else status=$?; fi
-          if ! jq -e 'type == "object"' <<< "$json" > /dev/null 2>&1; then
+          # Anything but {package: [advisory, ...]} is an error response, not a report.
+          if ! jq -e 'type == "object" and all(.[]; type == "array" and all(.[]; type == "object" and
+            (.title | type) == "string" and (.url | type) == "string" and (.severity | type) == "string"))' \
+            <<< "$json" > /dev/null 2>&1; then
             {
               echo '### bun audit'
               echo "bun audit exited with $status and returned no report:"
