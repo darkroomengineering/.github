@@ -159,7 +159,7 @@ PR needs its own CI and its own approval.
 
 | Policy | Eligible updates |
 | --- | --- |
-| `stable-dependencies` | Individual stable patch/minor dependency bumps titled `chore(deps): bump ...` or `chore(deps-dev): bump ...`, except packages listed in the root `package.json` `trustedDependencies`. GitHub Actions bumps (`ci: bump ...`) remain manual. |
+| `stable-dependencies` | Individual stable patch/minor npm package bumps (`name` or `@scope/name`) titled `chore(deps): bump ...` or `chore(deps-dev): bump ...`, except packages listed in the root `package.json` `trustedDependencies`. GitHub Actions bumps (`ci: bump ...`) remain manual. |
 | `actions-only` | Individual stable patch/minor Actions bumps (`ci: bump ...`) that change only top-level `.github/workflows/*.yml` or `*.yaml` files. Application updates remain manual. |
 
 Major, 0.x, prerelease, grouped and unrecognized titles remain manual.

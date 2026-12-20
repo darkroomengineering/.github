@@ -129,7 +129,9 @@ jobs:
           version='[1-9][0-9]*\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
           case "$UPDATE_POLICY" in
             stable-dependencies)
-              pattern="^chore\\(deps(-dev)?\\): [Bb]ump [@a-zA-Z0-9_./-]+ from $version to $version$"
+              # An npm name is `name` or `@scope/name`. A bare `owner/repo` is an
+              # Action and belongs to actions-only, so it never matches here.
+              pattern="^chore\\(deps(-dev)?\\): [Bb]ump (@[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+|[a-zA-Z0-9_.-]+) from $version to $version$"
               ;;
             actions-only)
               pattern="^ci: [Bb]ump [a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+ from $version to $version$"
