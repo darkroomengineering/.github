@@ -129,7 +129,7 @@ jobs:
           version='[1-9][0-9]*\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
           case "$UPDATE_POLICY" in
             stable-dependencies)
-              pattern="^(chore\\(deps(-dev)?\\)|ci): [Bb]ump [@a-zA-Z0-9_./-]+ from $version to $version$"
+              pattern="^chore\\(deps(-dev)?\\): [Bb]ump [@a-zA-Z0-9_./-]+ from $version to $version$"
               ;;
             actions-only)
               pattern="^ci: [Bb]ump [a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+ from $version to $version$"
@@ -149,8 +149,44 @@ jobs:
             '($from | split(".") | map(tonumber)) as $a |
               ($to | split(".") | map(tonumber)) as $b |
               $a[0] == $b[0] and $b > $a' > /dev/null; then
+            package=$(echo "$transition" | awk '{print $(NF-4)}')
+            # A trustedDependencies package runs install scripts on every
+            # machine that installs it, so its bumps stay manual. Only the
+            # stable-dependencies policy reads package.json: actions-only
+            # titles are `owner/repo`, which no npm package name matches, and
+            # its policy stays as it is. A missing package.json or list means
+            # none; anything else we cannot read means skip.
+            if [ "$UPDATE_POLICY" = 'stable-dependencies' ]; then
+              err=$(mktemp)
+              if manifest=$(gh api -H 'Accept: application/vnd.github.raw+json' \
+                "/repos/$REPO/contents/package.json?ref=$HEAD_SHA" 2> "$err"); then
+                trusted=$(jq -r --arg pkg "$package" \
+                  'if type != "object" then error("manifest is not an object")
+                    else (.trustedDependencies // []) |
+                      if type == "array" then any(.[]; . == $pkg)
+                      else error("trustedDependencies is not an array") end end' \
+                  <<< "$manifest") || trusted=unreadable
+                case "$trusted" in
+                  false) ;;
+                  true)
+                    echo "$package is listed in trustedDependencies and can run install scripts; not auto-merging."
+                    echo "skip=true" >> "$GITHUB_OUTPUT"
+                    exit 0
+                    ;;
+                  *)
+                    echo "Cannot read trustedDependencies from package.json at $HEAD_SHA; not auto-merging."
+                    echo "skip=true" >> "$GITHUB_OUTPUT"
+                    exit 0
+                    ;;
+                esac
+              elif ! grep -q 'HTTP 404' "$err"; then
+                echo "Cannot fetch package.json at $HEAD_SHA: $(cat "$err"); not auto-merging."
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            fi
             echo "Stable patch/minor bump: $from -> $to. Eligible for auto-merge."
-            echo "package=$(echo "$transition" | awk '{print $(NF-4)}')" >> "$GITHUB_OUTPUT"
+            echo "package=$package" >> "$GITHUB_OUTPUT"
             echo "version=$to" >> "$GITHUB_OUTPUT"
             echo "skip=false" >> "$GITHUB_OUTPUT"
           else

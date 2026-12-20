@@ -159,11 +159,19 @@ PR needs its own CI and its own approval.
 
 | Policy | Eligible updates |
 | --- | --- |
-| `stable-dependencies` | Individual stable patch/minor dependency or Actions bumps using the existing Dependabot titles. |
-| `actions-only` | Individual stable patch/minor Actions bumps that change only top-level `.github/workflows/*.yml` or `*.yaml` files. Application updates remain manual. |
+| `stable-dependencies` | Individual stable patch/minor dependency bumps titled `chore(deps): bump ...` or `chore(deps-dev): bump ...`, except packages listed in the root `package.json` `trustedDependencies`. GitHub Actions bumps (`ci: bump ...`) remain manual. |
+| `actions-only` | Individual stable patch/minor Actions bumps (`ci: bump ...`) that change only top-level `.github/workflows/*.yml` or `*.yaml` files. Application updates remain manual. |
 
-Major, 0.x, prerelease, grouped and unrecognized titles remain manual. The workflow
-requires a unique open, nondraft Dependabot PR from the same repository to `main`,
+Major, 0.x, prerelease, grouped and unrecognized titles remain manual.
+Under `stable-dependencies`, a bump of a package in `trustedDependencies`
+(the packages allowed to run install scripts) also stays manual, because
+merging it runs new code on every machine that installs. The workflow reads `package.json`
+at the PR's head commit: a missing file or no `trustedDependencies` list means
+nothing is held back, while a file it cannot fetch or parse holds the bump back.
+A repository that wants Actions bumps merged automatically calls the workflow
+with `actions-only`.
+
+The workflow requires a unique open, nondraft Dependabot PR from the same repository to `main`,
 the exact current head, and a successful latest run and attempt of the CI
 workflow on that head. Actions-only changes require the complete paginated file list,
 including previous paths for renames. Merge uses `--match-head-commit` without
