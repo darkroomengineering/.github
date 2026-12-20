@@ -166,8 +166,11 @@ Major, 0.x, prerelease, grouped and unrecognized titles remain manual.
 Under `stable-dependencies`, a bump of a package in `trustedDependencies`
 (the packages allowed to run install scripts) also stays manual, because
 merging it runs new code on every machine that installs. The workflow reads `package.json`
-at the PR's head commit: a missing file or no `trustedDependencies` list means
-nothing is held back, while a file it cannot fetch or parse holds the bump back.
+at the PR's head commit. No `trustedDependencies` key means nothing is held
+back, and neither does a missing file, which the workflow confirms from the
+commit's root tree because a 404 can also mean the token cannot read it. A file
+it cannot fetch or parse, or a `trustedDependencies` that is not an array of
+strings, holds the bump back.
 A repository that wants Actions bumps merged automatically calls the workflow
 with `actions-only`.
 

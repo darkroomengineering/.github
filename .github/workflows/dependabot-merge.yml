@@ -154,17 +154,22 @@ jobs:
             # machine that installs it, so its bumps stay manual. Only the
             # stable-dependencies policy reads package.json: actions-only
             # titles are `owner/repo`, which no npm package name matches, and
-            # its policy stays as it is. A missing package.json or list means
-            # none; anything else we cannot read means skip.
+            # its policy stays as it is. A package.json that the head commit
+            # does not have, or one without the list, means none. Anything
+            # else we cannot read, or a list that is not an array of strings,
+            # means skip.
             if [ "$UPDATE_POLICY" = 'stable-dependencies' ]; then
               err=$(mktemp)
               if manifest=$(gh api -H 'Accept: application/vnd.github.raw+json' \
                 "/repos/$REPO/contents/package.json?ref=$HEAD_SHA" 2> "$err"); then
                 trusted=$(jq -r --arg pkg "$package" \
                   'if type != "object" then error("manifest is not an object")
-                    else (.trustedDependencies // []) |
-                      if type == "array" then any(.[]; . == $pkg)
-                      else error("trustedDependencies is not an array") end end' \
+                    elif has("trustedDependencies") then
+                      .trustedDependencies |
+                        if type == "array" and all(.[]; type == "string")
+                        then any(.[]; . == $pkg)
+                        else error("trustedDependencies is not an array of strings") end
+                    else false end' \
                   <<< "$manifest") || trusted=unreadable
                 case "$trusted" in
                   false) ;;
@@ -179,7 +184,23 @@ jobs:
                     exit 0
                     ;;
                 esac
-              elif ! grep -q 'HTTP 404' "$err"; then
+              elif grep -q 'HTTP 404' "$err"; then
+                # A 404 also means the token cannot read contents or the ref did
+                # not resolve. Believe "no package.json" only when the commit's
+                # root tree lists the entries and package.json is not among them.
+                if ! has_manifest=$(gh api "/repos/$REPO/git/trees/$HEAD_SHA" | jq -r \
+                  'if .truncated == false then any(.tree[]; .path == "package.json")
+                    else error("root tree listing is incomplete") end'); then
+                  echo "package.json returned 404 at $HEAD_SHA and the root tree could not be read; not auto-merging."
+                  echo "skip=true" >> "$GITHUB_OUTPUT"
+                  exit 0
+                fi
+                if [ "$has_manifest" != 'false' ]; then
+                  echo "package.json is in the root tree at $HEAD_SHA but could not be read; not auto-merging."
+                  echo "skip=true" >> "$GITHUB_OUTPUT"
+                  exit 0
+                fi
+              else
                 echo "Cannot fetch package.json at $HEAD_SHA: $(cat "$err"); not auto-merging."
                 echo "skip=true" >> "$GITHUB_OUTPUT"
                 exit 0
