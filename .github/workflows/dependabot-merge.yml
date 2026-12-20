@@ -95,7 +95,7 @@ jobs:
           UPDATE_POLICY: ${{ inputs.update-policy }}
         run: |
           set -o pipefail
-          pr_json=$(gh pr view "$PR" --repo "$REPO" --json changedFiles,headRefOid,headRefName,baseRefOid)
+          pr_json=$(gh pr view "$PR" --repo "$REPO" --json changedFiles,headRefOid,headRefName,baseRefName)
           if ! printf '%s\n' "$pr_json" | jq -e --arg sha "$HEAD_SHA" \
             '.headRefOid == $sha' > /dev/null; then
             echo "PR head changed; not auto-merging."
@@ -158,6 +158,34 @@ jobs:
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          # Who made the commit is not who pushed it: a person can push a commit
+          # that Dependabot authored. The repository activity feed records the
+          # pusher of each ref update, so the head SHA must appear as a push,
+          # force push or branch creation by dependabot[bot].
+          head_ref=$(printf '%s\n' "$pr_json" | jq -r '.headRefName')
+          if ! activity=$(gh api "/repos/$REPO/activity?ref=refs/heads/$head_ref&per_page=100"); then
+            echo "Cannot read the push activity for $head_ref; not auto-merging."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! printf '%s\n' "$activity" | jq -e --arg sha "$HEAD_SHA" \
+            'any(.[]; .after == $sha and (.activity_type | IN("push", "force_push", "branch_creation")) and
+              .actor.login == "dependabot[bot]")' > /dev/null; then
+            echo "No push of $HEAD_SHA by dependabot[bot] in the activity of $head_ref; not auto-merging."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # The merge combines the head with the current base tip, so the base
+          # tip is what package.json and the lockfile comparison are read from.
+          # The merge step checks that it has not moved.
+          base_ref=$(printf '%s\n' "$pr_json" | jq -r '.baseRefName')
+          if ! base_tip=$(gh api "/repos/$REPO/git/ref/heads/$base_ref" --jq .object.sha); then
+            echo "Cannot resolve the tip of $base_ref; not auto-merging."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           message=$(printf '%s\n' "$commit_json" | jq -r '.commit.message')
           title=${message%%$'\n'*}
           # Unknown titles, grouped bumps, prereleases and 0.x stay manual.
@@ -231,67 +259,81 @@ jobs:
                 echo "skip=true" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
-              if ! manifest=$(gh api -H 'Accept: application/vnd.github.raw+json' \
-                "/repos/$REPO/contents/package.json?ref=$HEAD_SHA"); then
-                echo "Cannot read package.json at $HEAD_SHA; not auto-merging."
+              # Both the head's and the base tip's package.json must hold an
+              # explicit array of strings, and a package in either counts as
+              # trusted: if main lists the package after the branch diverged, the
+              # merge still combines main's list with the head's lockfile.
+              trusted_array() {
+                jq -ce 'if type != "object" then error("manifest is not an object")
+                    elif has("trustedDependencies") then
+                      .trustedDependencies |
+                        if type == "array" and all(.[]; type == "string") then .
+                        else error("trustedDependencies is not an array of strings") end
+                    else error("no trustedDependencies") end' <<< "$1"
+              }
+              for revision in "$HEAD_SHA" "$base_tip"; do
+                if ! manifest=$(gh api -H 'Accept: application/vnd.github.raw+json' \
+                  "/repos/$REPO/contents/package.json?ref=$revision"); then
+                  echo "Cannot read package.json at $revision; not auto-merging."
+                  echo "skip=true" >> "$GITHUB_OUTPUT"
+                  exit 0
+                fi
+                if ! list=$(trusted_array "$manifest"); then
+                  echo "package.json at $revision has no explicit trustedDependencies array of strings (Bun runs its built-in list without one); not auto-merging."
+                  echo "skip=true" >> "$GITHUB_OUTPUT"
+                  exit 0
+                fi
+                trusted_names=$(jq -cn --argjson known "${trusted_names:-[]}" --argjson new "$list" '$known + $new | unique')
+              done
+              if jq -e --arg pkg "$package" 'any(.[]; . == $pkg)' <<< "$trusted_names" > /dev/null; then
+                echo "$package is listed in trustedDependencies and can run install scripts; not auto-merging."
                 echo "skip=true" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
-              trusted=$(jq -r --arg pkg "$package" \
-                'if type != "object" then error("manifest is not an object")
-                  elif has("trustedDependencies") then
-                    .trustedDependencies |
-                      if type == "array" and all(.[]; type == "string")
-                      then any(.[]; . == $pkg)
-                      else error("trustedDependencies is not an array of strings") end
-                  else "absent" end' \
-                <<< "$manifest") || trusted=unreadable
-              case "$trusted" in
-                false) ;;
-                true)
-                  echo "$package is listed in trustedDependencies and can run install scripts; not auto-merging."
-                  echo "skip=true" >> "$GITHUB_OUTPUT"
-                  exit 0
-                  ;;
-                absent)
-                  echo "package.json has no trustedDependencies, so Bun runs install scripts for its built-in list; not auto-merging."
-                  echo "skip=true" >> "$GITHUB_OUTPUT"
-                  exit 0
-                  ;;
-                *)
-                  echo "Cannot read trustedDependencies from package.json at $HEAD_SHA; not auto-merging."
-                  echo "skip=true" >> "$GITHUB_OUTPUT"
-                  exit 0
-                  ;;
-              esac
 
               # Bumping an unlisted package can also move a listed one that sits
               # below it in the lockfile. Read the bun.lock patch of the PR and
               # skip when any added or removed line holds `"<trusted name>@`.
               # The patch has to be present and complete: a missing or omitted
-              # patch, or a comparison at the 300-file cap, stays manual.
-              trusted_names=$(jq -c '.trustedDependencies' <<< "$manifest")
+              # patch, a comparison at the 300-file cap, or added and removed line
+              # counts that differ from the file's own totals stays manual.
               if ! comparison=$(gh api --paginate --slurp \
-                "/repos/$REPO/compare/$(printf '%s\n' "$pr_json" | jq -r '.baseRefOid')...$HEAD_SHA?per_page=100"); then
+                "/repos/$REPO/compare/$base_tip...$HEAD_SHA?per_page=100"); then
                 echo "Cannot compare the PR with its base; not auto-merging."
                 echo "skip=true" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
-              if ! lock_patch=$(jq -r \
+              if ! lock_file=$(jq -c \
                 '[.[].files[]?] as $files |
                   if ($files | length) >= 300 then error("comparison may be capped")
                   else [$files[] | select(.filename == "bun.lock")] |
                     if length == 1 and .[0].status == "modified" and (.[0].patch | type) == "string" and (.[0].patch | length) > 0
-                    then .[0].patch else error("bun.lock patch is missing") end
+                    then .[0] | {patch, additions, deletions} else error("bun.lock patch is missing") end
                   end' <<< "$comparison"); then
-                echo "No complete bun.lock patch in the comparison; not auto-merging."
+                echo "No bun.lock patch in the comparison; not auto-merging."
                 echo "skip=true" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
-              if ! moved=$(printf '%s' "$lock_patch" | jq -Rrs --argjson names "$trusted_names" \
-                '[split("\n")[] | select((startswith("+") and (startswith("+++") | not)) or
-                  (startswith("-") and (startswith("---") | not)))] as $lines |
-                  first($names[] | select(. as $n | any($lines[]; contains("\"" + $n + "@")))) // empty'); then
+              # Lines after the first hunk header that start with + or -, minus
+              # the +++ and --- headers.
+              # shellcheck disable=SC2016 # jq program, $names and $lines are jq variables
+              patch_lines_def='def patch_lines:
+                (.patch | split("\n")) as $all |
+                ([$all | to_entries[] | select(.value | startswith("@@")) | .key] | first) as $first |
+                if $first == null then error("no hunk header")
+                else $all[$first:] | map(select((startswith("+") and (startswith("+++") | not)) or
+                  (startswith("-") and (startswith("---") | not)))) end;'
+              if ! jq -e "$patch_lines_def"'
+                  patch_lines as $lines |
+                  ([$lines[] | select(startswith("+"))] | length) == .additions and
+                  ([$lines[] | select(startswith("-"))] | length) == .deletions' <<< "$lock_file" > /dev/null; then
+                echo "The bun.lock patch is incomplete (line counts differ from the file totals); not auto-merging."
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              if ! moved=$(jq -r --argjson names "$trusted_names" "$patch_lines_def"'
+                  patch_lines as $lines |
+                  first($names[] | select(. as $n | any($lines[]; contains("\"" + $n + "@")))) // empty' <<< "$lock_file"); then
                 echo "Cannot scan the bun.lock patch; not auto-merging."
                 echo "skip=true" >> "$GITHUB_OUTPUT"
                 exit 0
@@ -304,6 +346,8 @@ jobs:
             fi
             echo "Stable patch/minor bump: $from -> $to. Eligible for auto-merge."
             echo "package=$package" >> "$GITHUB_OUTPUT"
+            echo "base_ref=$base_ref" >> "$GITHUB_OUTPUT"
+            echo "base_tip=$base_tip" >> "$GITHUB_OUTPUT"
             echo "version=$to" >> "$GITHUB_OUTPUT"
             echo "skip=false" >> "$GITHUB_OUTPUT"
           else
@@ -369,6 +413,8 @@ jobs:
           CI_WORKFLOW: ${{ inputs.ci-workflow }}
           REPO: ${{ github.repository }}
           PR: ${{ steps.pr.outputs.number }}
+          BASE_REF: ${{ steps.update_type.outputs.base_ref }}
+          BASE_TIP: ${{ steps.update_type.outputs.base_tip }}
         run: |
           set -o pipefail
           # The run's actor says who pushed the head commit: it must be dependabot[bot],
@@ -424,5 +470,14 @@ jobs:
               exit 0
               ;;
           esac
+          # Validation read package.json and the lockfile comparison at the base
+          # tip. The squash merge uses whatever the base is now, so a base that
+          # moved since then stays manual. The merge below runs in this same job
+          # without --auto, so what is left is a window of seconds.
+          if ! current_tip=$(gh api "/repos/$REPO/git/ref/heads/$BASE_REF" --jq .object.sha) ||
+            [ "$current_tip" != "$BASE_TIP" ]; then
+            echo "The tip of $BASE_REF moved since validation; not auto-merging."
+            exit 0
+          fi
           gh pr merge "$PR" --repo "$REPO" --squash --delete-branch \
             --match-head-commit "$HEAD_SHA"
