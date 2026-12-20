@@ -163,15 +163,19 @@ jobs:
           # pusher of each ref update, so the head SHA must appear as a push,
           # force push or branch creation by dependabot[bot].
           head_ref=$(printf '%s\n' "$pr_json" | jq -r '.headRefName')
-          if ! activity=$(gh api "/repos/$REPO/activity?ref=refs/heads/$head_ref&per_page=100"); then
+          if ! activity=$(gh api "/repos/$REPO/activity?ref=refs/heads/$head_ref&direction=desc&per_page=100"); then
             echo "Cannot read the push activity for $head_ref; not auto-merging."
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          # Only the newest ref-changing entry counts: a person can force-push the
+          # branch back to an older Dependabot commit, and that old commit still
+          # has its own entry further down the feed. Newest first is the default
+          # order, asked for explicitly.
           if ! printf '%s\n' "$activity" | jq -e --arg sha "$HEAD_SHA" \
-            'any(.[]; .after == $sha and (.activity_type | IN("push", "force_push", "branch_creation")) and
-              .actor.login == "dependabot[bot]")' > /dev/null; then
-            echo "No push of $HEAD_SHA by dependabot[bot] in the activity of $head_ref; not auto-merging."
+            '[.[] | select(.activity_type | IN("push", "force_push", "branch_creation"))] | first |
+              .after == $sha and .actor.login == "dependabot[bot]"' > /dev/null; then
+            echo "The newest push to $head_ref is not $HEAD_SHA by dependabot[bot]; not auto-merging."
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -242,23 +246,27 @@ jobs:
             # bumps of unlisted packages merge. actions-only never reads it:
             # its titles are `owner/repo`, not npm names.
             if [ "$UPDATE_POLICY" = 'stable-dependencies' ]; then
-              if ! root_files=$(gh api "/repos/$REPO/git/trees/$HEAD_SHA" | jq -r \
-                'if .truncated == false then [.tree[] | select(.type == "blob") | .path] | .[]
-                  else error("root tree listing is incomplete") end'); then
-                echo "Cannot list the root files at $HEAD_SHA; not auto-merging."
-                echo "skip=true" >> "$GITHUB_OUTPUT"
-                exit 0
-              fi
-              if ! grep -qxF 'bun.lock' <<< "$root_files"; then
-                echo "No root bun.lock (text lockfile) at $HEAD_SHA, so this is not a Bun project; not auto-merging."
-                echo "skip=true" >> "$GITHUB_OUTPUT"
-                exit 0
-              fi
-              if grep -qxE 'package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml' <<< "$root_files"; then
-                echo "Another package manager's lockfile sits next to bun.lock at $HEAD_SHA; not auto-merging."
-                echo "skip=true" >> "$GITHUB_OUTPUT"
-                exit 0
-              fi
+              # The merge combines the head with the base tip, so both roots must
+              # be Bun-only: a text bun.lock and no other package manager's lockfile.
+              for revision in "$HEAD_SHA" "$base_tip"; do
+                if ! root_files=$(gh api "/repos/$REPO/git/trees/$revision" | jq -r \
+                  'if .truncated == false then [.tree[] | select(.type == "blob") | .path] | .[]
+                    else error("root tree listing is incomplete") end'); then
+                  echo "Cannot list the root files at $revision; not auto-merging."
+                  echo "skip=true" >> "$GITHUB_OUTPUT"
+                  exit 0
+                fi
+                if ! grep -qxF 'bun.lock' <<< "$root_files"; then
+                  echo "No root bun.lock (text lockfile) at $revision, so this is not a Bun project; not auto-merging."
+                  echo "skip=true" >> "$GITHUB_OUTPUT"
+                  exit 0
+                fi
+                if grep -qxE 'package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml' <<< "$root_files"; then
+                  echo "Another package manager's lockfile sits next to bun.lock at $revision; not auto-merging."
+                  echo "skip=true" >> "$GITHUB_OUTPUT"
+                  exit 0
+                fi
+              done
               # Both the head's and the base tip's package.json must hold an
               # explicit array of strings, and a package in either counts as
               # trusted: if main lists the package after the branch diverged, the
@@ -474,6 +482,13 @@ jobs:
           # tip. The squash merge uses whatever the base is now, so a base that
           # moved since then stays manual. The merge below runs in this same job
           # without --auto, so what is left is a window of seconds.
+          # A retargeted PR keeps its head SHA and the recorded tip but merges
+          # somewhere else, so the base branch name is read again too.
+          if ! current_base=$(gh pr view "$PR" --repo "$REPO" --json baseRefName --jq .baseRefName) ||
+            [ "$current_base" != "$BASE_REF" ]; then
+            echo "The PR no longer targets $BASE_REF; not auto-merging."
+            exit 0
+          fi
           if ! current_tip=$(gh api "/repos/$REPO/git/ref/heads/$BASE_REF" --jq .object.sha) ||
             [ "$current_tip" != "$BASE_TIP" ]; then
             echo "The tip of $BASE_REF moved since validation; not auto-merging."
