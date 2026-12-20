@@ -159,7 +159,7 @@ PR needs its own CI and its own approval.
 
 | Policy | Eligible updates |
 | --- | --- |
-| `stable-dependencies` | Individual stable patch/minor npm package bumps (`name` or `@scope/name`) from a `dependabot/npm_and_yarn/*` or `dependabot/bun/*` branch, in a Bun project (root `bun.lock` or `bun.lockb`) whose root `package.json` has an explicit `trustedDependencies` array (`[]` allowed), except the packages listed in it. Per [Bun's lifecycle docs](https://bun.com/docs/pm/lifecycle) ("Behavior of the `trustedDependencies` field"), an omitted key means Bun runs install scripts for its built-in list of popular packages, and an explicit list replaces that list; npm and yarn run every package's scripts. GitHub Actions bumps (`ci: bump ...`) remain manual. |
+| `stable-dependencies` | Individual stable patch/minor npm package bumps (`name` or `@scope/name`) from a `dependabot/npm_and_yarn/*` or `dependabot/bun/*` branch, in a Bun project (a root text `bun.lock` and no other package manager's lockfile) whose root `package.json` has an explicit `trustedDependencies` array (`[]` allowed), except the packages listed in it and any bump whose `bun.lock` patch also changes one of them. Per [Bun's lifecycle docs](https://bun.com/docs/pm/lifecycle) ("Behavior of the `trustedDependencies` field"), an omitted key means Bun runs install scripts for its built-in list of popular packages, and an explicit list replaces that list; npm and yarn run every package's scripts. GitHub Actions bumps (`ci: bump ...`) remain manual. |
 | `actions-only` | Individual stable patch/minor Actions bumps (`ci: bump ...`) that change only top-level `.github/workflows/*.yml` or `*.yaml` files. Application updates remain manual. |
 
 Major, 0.x, prerelease, grouped and unrecognized titles remain manual.
@@ -167,19 +167,29 @@ Under `stable-dependencies`, a bump of a package that can run install scripts
 stays manual, because merging it runs new code on every machine that installs.
 That reasoning only holds for a Bun project with an explicit list, so the
 workflow reads the commit's root file list and `package.json` at the PR's head
-commit, and holds the bump back when any of these is true: no root `bun.lock` or
-`bun.lockb`; no `package.json`; no `trustedDependencies` key; a
-`trustedDependencies` that is not an array of strings; the bumped package is in
-the array; or a file it cannot fetch or parse. A repository that wants Actions
-bumps merged automatically calls the workflow with `actions-only`.
+commit, and holds the bump back when any of these is true: no root text
+`bun.lock` (a binary `bun.lockb` cannot be compared); a `package-lock.json`,
+`npm-shrinkwrap.json`, `yarn.lock` or `pnpm-lock.yaml` next to it; no
+`package.json`; no `trustedDependencies` key; a `trustedDependencies` that is
+not an array of strings; the bumped package is in the array; or a file it
+cannot fetch or parse. A bump of an unlisted package can also move a listed one
+further down the lockfile, so the workflow compares the PR with its base and
+scans the `bun.lock` patch: it must be present and complete (a missing or
+omitted patch, or a comparison at the 300-file cap, holds the bump back), and no
+added or removed line may contain `"<listed name>@`. A repository that wants
+Actions bumps merged automatically calls the workflow with `actions-only`.
 
 Every fact about the update comes from the head commit, not the PR title, which
 anyone with write access can edit without changing the head SHA. The head
-commit must be a verified commit by `dependabot[bot]`, its message's first line
-is parsed as the title, and its `updated-dependencies:` block must name exactly
-one `dependency-name`, equal to the package in that line. A head commit pushed
-by a person, an unverified commit, a missing block, two names or a mismatch
-holds the bump back. This applies to both policies.
+commit must be authored by `dependabot[bot]`, committed by `web-flow` (GitHub
+made and signed it) and carry a valid verified signature, because a signature
+alone also covers a person who signs a commit that names Dependabot as author.
+Who pushed it is checked against the CI run for the head commit: its actor must
+be `dependabot[bot]`, and a missing run holds the bump back. The head commit's
+message first line is parsed as the title, and its message must hold exactly one
+`dependency-name:` line, equal to the package in that line. A head commit pushed
+by a person, an unverified commit, a missing or second name or a mismatch holds
+the bump back. This applies to both policies.
 
 The workflow requires a unique open, nondraft Dependabot PR from the same repository to `main`,
 the exact current head, and a successful latest run and attempt of the CI

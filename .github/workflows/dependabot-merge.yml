@@ -95,7 +95,7 @@ jobs:
           UPDATE_POLICY: ${{ inputs.update-policy }}
         run: |
           set -o pipefail
-          pr_json=$(gh pr view "$PR" --repo "$REPO" --json changedFiles,headRefOid,headRefName)
+          pr_json=$(gh pr view "$PR" --repo "$REPO" --json changedFiles,headRefOid,headRefName,baseRefOid)
           if ! printf '%s\n' "$pr_json" | jq -e --arg sha "$HEAD_SHA" \
             '.headRefOid == $sha' > /dev/null; then
             echo "PR head changed; not auto-merging."
@@ -141,16 +141,20 @@ jobs:
 
           # The PR title can be edited by anyone with write access without moving
           # the head SHA, so every fact about the update comes from the head
-          # commit instead: it must be a verified Dependabot commit, and the
-          # first line of its message stands in for the title.
+          # commit instead. Dependabot authors it and GitHub commits and signs
+          # it (committer web-flow, a valid signature). A signature alone proves
+          # nothing: a person can sign a commit that names Dependabot as author.
+          # Who pushed it is checked against the CI run's actor in the merge step.
+          # The first line of the message stands in for the title.
           if ! commit_json=$(gh api "/repos/$REPO/commits/$HEAD_SHA"); then
             echo "Cannot read head commit $HEAD_SHA; not auto-merging."
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if ! printf '%s\n' "$commit_json" | jq -e \
-            '.author.login == "dependabot[bot]" and .commit.verification.verified == true' > /dev/null; then
-            echo "Head commit $HEAD_SHA is not a verified commit by dependabot[bot]; not auto-merging."
+            '.author.login == "dependabot[bot]" and .committer.login == "web-flow" and
+              .commit.verification.verified == true and .commit.verification.reason == "valid"' > /dev/null; then
+            echo "Head commit $HEAD_SHA is not a valid GitHub-signed commit authored by dependabot[bot]; not auto-merging."
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -184,16 +188,11 @@ jobs:
               $a[0] == $b[0] and $b > $a' > /dev/null; then
             package=$(echo "$transition" | awk '{print $(NF-4)}')
             # Dependabot lists what it updated in the commit message. Exactly
-            # one name, equal to the package the first line names, or skip.
-            # Scoped npm names are quoted in that block.
-            mapfile -t dependency_names < <(printf '%s\n' "$message" | awk '
-              /^updated-dependencies:[[:space:]]*$/ { in_block = 1; next }
-              in_block && /^\.\.\.[[:space:]]*$/ { in_block = 0 }
-              in_block && /^- dependency-name:/ {
-                sub(/^- dependency-name:[[:space:]]*/, "")
-                sub(/[[:space:]]+$/, "")
-                print
-              }')
+            # one `dependency-name:` line, at any indentation, equal to the
+            # package the first line names, or skip. Scoped npm names are quoted.
+            mapfile -t dependency_names < <(printf '%s\n' "$message" | \
+              sed -nE 's/^[[:space:]]*(-[[:space:]]*)?dependency-name:[[:space:]]*//p' | \
+              sed -E 's/[[:space:]]+$//')
             if [ "${#dependency_names[@]}" -ne 1 ]; then
               echo "Head commit lists ${#dependency_names[@]} updated dependencies, not exactly one; not auto-merging."
               echo "skip=true" >> "$GITHUB_OUTPUT"
@@ -222,8 +221,13 @@ jobs:
                 echo "skip=true" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
-              if ! grep -qxE 'bun\.lockb?' <<< "$root_files"; then
-                echo "No root bun.lock or bun.lockb at $HEAD_SHA, so this is not a Bun project; not auto-merging."
+              if ! grep -qxF 'bun.lock' <<< "$root_files"; then
+                echo "No root bun.lock (text lockfile) at $HEAD_SHA, so this is not a Bun project; not auto-merging."
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              if grep -qxE 'package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml' <<< "$root_files"; then
+                echo "Another package manager's lockfile sits next to bun.lock at $HEAD_SHA; not auto-merging."
                 echo "skip=true" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
@@ -260,6 +264,43 @@ jobs:
                   exit 0
                   ;;
               esac
+
+              # Bumping an unlisted package can also move a listed one that sits
+              # below it in the lockfile. Read the bun.lock patch of the PR and
+              # skip when any added or removed line holds `"<trusted name>@`.
+              # The patch has to be present and complete: a missing or omitted
+              # patch, or a comparison at the 300-file cap, stays manual.
+              trusted_names=$(jq -c '.trustedDependencies' <<< "$manifest")
+              if ! comparison=$(gh api --paginate --slurp \
+                "/repos/$REPO/compare/$(printf '%s\n' "$pr_json" | jq -r '.baseRefOid')...$HEAD_SHA?per_page=100"); then
+                echo "Cannot compare the PR with its base; not auto-merging."
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              if ! lock_patch=$(jq -r \
+                '[.[].files[]?] as $files |
+                  if ($files | length) >= 300 then error("comparison may be capped")
+                  else [$files[] | select(.filename == "bun.lock")] |
+                    if length == 1 and .[0].status == "modified" and (.[0].patch | type) == "string" and (.[0].patch | length) > 0
+                    then .[0].patch else error("bun.lock patch is missing") end
+                  end' <<< "$comparison"); then
+                echo "No complete bun.lock patch in the comparison; not auto-merging."
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              if ! moved=$(printf '%s' "$lock_patch" | jq -Rrs --argjson names "$trusted_names" \
+                '[split("\n")[] | select((startswith("+") and (startswith("+++") | not)) or
+                  (startswith("-") and (startswith("---") | not)))] as $lines |
+                  first($names[] | select(. as $n | any($lines[]; contains("\"" + $n + "@")))) // empty'); then
+                echo "Cannot scan the bun.lock patch; not auto-merging."
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              if [ -n "$moved" ]; then
+                echo "The bun.lock patch also changes $moved, which is in trustedDependencies; not auto-merging."
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
             fi
             echo "Stable patch/minor bump: $from -> $to. Eligible for auto-merge."
             echo "package=$package" >> "$GITHUB_OUTPUT"
@@ -330,6 +371,8 @@ jobs:
           PR: ${{ steps.pr.outputs.number }}
         run: |
           set -o pipefail
+          # The run's actor says who pushed the head commit: it must be dependabot[bot],
+          # because the head commit's author and signature alone do not show that.
           # A CI-triggered run must be the latest run and attempt on the head.
           # An approval-triggered run looks up the named CI workflow instead.
           exact=true
@@ -356,8 +399,9 @@ jobs:
                 .event == "pull_request" and .head_sha == $sha)] |
                 max_by([.created_at, .id]) |
                 (if $exact then .id == $run and .run_attempt == $attempt else true end) and
-                .status == "completed" and .conclusion == "success"' > /dev/null; then
-            echo "CI was superseded, rerun or is not successful; not auto-merging."
+                .status == "completed" and .conclusion == "success" and
+                .actor.login == "dependabot[bot]"' > /dev/null; then
+            echo "CI was superseded, rerun, not successful, or not started by a push from dependabot[bot]; not auto-merging."
             exit 0
           fi
 
