@@ -95,7 +95,7 @@ jobs:
           UPDATE_POLICY: ${{ inputs.update-policy }}
         run: |
           set -o pipefail
-          pr_json=$(gh pr view "$PR" --repo "$REPO" --json title,changedFiles,headRefOid)
+          pr_json=$(gh pr view "$PR" --repo "$REPO" --json title,changedFiles,headRefOid,headRefName)
           if ! printf '%s\n' "$pr_json" | jq -e --arg sha "$HEAD_SHA" \
             '.headRefOid == $sha' > /dev/null; then
             echo "PR head changed; not auto-merging."
@@ -122,6 +122,21 @@ jobs:
               echo "skip=true" >> "$GITHUB_OUTPUT"
               exit 0
             fi
+          fi
+
+          # A title does not prove the ecosystem: a pip bump can carry an npm-shaped
+          # name. Dependabot names its branch dependabot/<ecosystem>/..., and the
+          # PR was already resolved to a Dependabot PR from this repository.
+          if [ "$UPDATE_POLICY" = 'stable-dependencies' ]; then
+            head_ref=$(printf '%s\n' "$pr_json" | jq -r '.headRefName')
+            case "$head_ref" in
+              dependabot/npm_and_yarn/*|dependabot/bun/*) ;;
+              *)
+                echo "Head branch $head_ref is not a Dependabot npm_and_yarn or bun update; not auto-merging."
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+                exit 0
+                ;;
+            esac
           fi
 
           title=$(printf '%s\n' "$pr_json" | jq -r '.title')
