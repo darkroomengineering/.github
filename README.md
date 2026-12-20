@@ -159,20 +159,27 @@ PR needs its own CI and its own approval.
 
 | Policy | Eligible updates |
 | --- | --- |
-| `stable-dependencies` | Individual stable patch/minor npm package bumps (`name` or `@scope/name`) from a `dependabot/npm_and_yarn/*` or `dependabot/bun/*` branch, titled `chore(deps): bump ...` or `chore(deps-dev): bump ...`, except packages listed in the root `package.json` `trustedDependencies`. GitHub Actions bumps (`ci: bump ...`) remain manual. |
+| `stable-dependencies` | Individual stable patch/minor npm package bumps (`name` or `@scope/name`) from a `dependabot/npm_and_yarn/*` or `dependabot/bun/*` branch, in a Bun project (root `bun.lock` or `bun.lockb`) whose root `package.json` has an explicit `trustedDependencies` array (`[]` allowed), except the packages listed in it. Per [Bun's lifecycle docs](https://bun.com/docs/pm/lifecycle) ("Behavior of the `trustedDependencies` field"), an omitted key means Bun runs install scripts for its built-in list of popular packages, and an explicit list replaces that list; npm and yarn run every package's scripts. GitHub Actions bumps (`ci: bump ...`) remain manual. |
 | `actions-only` | Individual stable patch/minor Actions bumps (`ci: bump ...`) that change only top-level `.github/workflows/*.yml` or `*.yaml` files. Application updates remain manual. |
 
 Major, 0.x, prerelease, grouped and unrecognized titles remain manual.
-Under `stable-dependencies`, a bump of a package in `trustedDependencies`
-(the packages allowed to run install scripts) also stays manual, because
-merging it runs new code on every machine that installs. The workflow reads `package.json`
-at the PR's head commit. No `trustedDependencies` key means nothing is held
-back, and neither does a missing file, which the workflow confirms from the
-commit's root tree because a 404 can also mean the token cannot read it. A file
-it cannot fetch or parse, or a `trustedDependencies` that is not an array of
-strings, holds the bump back.
-A repository that wants Actions bumps merged automatically calls the workflow
-with `actions-only`.
+Under `stable-dependencies`, a bump of a package that can run install scripts
+stays manual, because merging it runs new code on every machine that installs.
+That reasoning only holds for a Bun project with an explicit list, so the
+workflow reads the commit's root file list and `package.json` at the PR's head
+commit, and holds the bump back when any of these is true: no root `bun.lock` or
+`bun.lockb`; no `package.json`; no `trustedDependencies` key; a
+`trustedDependencies` that is not an array of strings; the bumped package is in
+the array; or a file it cannot fetch or parse. A repository that wants Actions
+bumps merged automatically calls the workflow with `actions-only`.
+
+Every fact about the update comes from the head commit, not the PR title, which
+anyone with write access can edit without changing the head SHA. The head
+commit must be a verified commit by `dependabot[bot]`, its message's first line
+is parsed as the title, and its `updated-dependencies:` block must name exactly
+one `dependency-name`, equal to the package in that line. A head commit pushed
+by a person, an unverified commit, a missing block, two names or a mismatch
+holds the bump back. This applies to both policies.
 
 The workflow requires a unique open, nondraft Dependabot PR from the same repository to `main`,
 the exact current head, and a successful latest run and attempt of the CI

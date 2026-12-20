@@ -95,7 +95,7 @@ jobs:
           UPDATE_POLICY: ${{ inputs.update-policy }}
         run: |
           set -o pipefail
-          pr_json=$(gh pr view "$PR" --repo "$REPO" --json title,changedFiles,headRefOid,headRefName)
+          pr_json=$(gh pr view "$PR" --repo "$REPO" --json changedFiles,headRefOid,headRefName)
           if ! printf '%s\n' "$pr_json" | jq -e --arg sha "$HEAD_SHA" \
             '.headRefOid == $sha' > /dev/null; then
             echo "PR head changed; not auto-merging."
@@ -139,7 +139,23 @@ jobs:
             esac
           fi
 
-          title=$(printf '%s\n' "$pr_json" | jq -r '.title')
+          # The PR title can be edited by anyone with write access without moving
+          # the head SHA, so every fact about the update comes from the head
+          # commit instead: it must be a verified Dependabot commit, and the
+          # first line of its message stands in for the title.
+          if ! commit_json=$(gh api "/repos/$REPO/commits/$HEAD_SHA"); then
+            echo "Cannot read head commit $HEAD_SHA; not auto-merging."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! printf '%s\n' "$commit_json" | jq -e \
+            '.author.login == "dependabot[bot]" and .commit.verification.verified == true' > /dev/null; then
+            echo "Head commit $HEAD_SHA is not a verified commit by dependabot[bot]; not auto-merging."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          message=$(printf '%s\n' "$commit_json" | jq -r '.commit.message')
+          title=${message%%$'\n'*}
           # Unknown titles, grouped bumps, prereleases and 0.x stay manual.
           version='[1-9][0-9]*\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
           case "$UPDATE_POLICY" in
@@ -167,61 +183,83 @@ jobs:
               ($to | split(".") | map(tonumber)) as $b |
               $a[0] == $b[0] and $b > $a' > /dev/null; then
             package=$(echo "$transition" | awk '{print $(NF-4)}')
-            # A trustedDependencies package runs install scripts on every
-            # machine that installs it, so its bumps stay manual. Only the
-            # stable-dependencies policy reads package.json: actions-only
-            # titles are `owner/repo`, which no npm package name matches, and
-            # its policy stays as it is. A package.json that the head commit
-            # does not have, or one without the list, means none. Anything
-            # else we cannot read, or a list that is not an array of strings,
-            # means skip.
+            # Dependabot lists what it updated in the commit message. Exactly
+            # one name, equal to the package the first line names, or skip.
+            # Scoped npm names are quoted in that block.
+            mapfile -t dependency_names < <(printf '%s\n' "$message" | awk '
+              /^updated-dependencies:[[:space:]]*$/ { in_block = 1; next }
+              in_block && /^\.\.\.[[:space:]]*$/ { in_block = 0 }
+              in_block && /^- dependency-name:/ {
+                sub(/^- dependency-name:[[:space:]]*/, "")
+                sub(/[[:space:]]+$/, "")
+                print
+              }')
+            if [ "${#dependency_names[@]}" -ne 1 ]; then
+              echo "Head commit lists ${#dependency_names[@]} updated dependencies, not exactly one; not auto-merging."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            dependency_name=${dependency_names[0]}
+            dependency_name=${dependency_name#\"}; dependency_name=${dependency_name%\"}
+            dependency_name=${dependency_name#\'}; dependency_name=${dependency_name%\'}
+            if [ "$dependency_name" != "$package" ]; then
+              echo "Head commit updates $dependency_name but the first line names $package; not auto-merging."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            # Bun runs install scripts for the packages in trustedDependencies.
+            # Omit the key and Bun runs them for its built-in list instead; an
+            # explicit list, [] included, replaces that list. npm and yarn run
+            # every package's scripts. So the "install scripts" reasoning holds
+            # only for a Bun project with an explicit list, and only then do
+            # bumps of unlisted packages merge. actions-only never reads it:
+            # its titles are `owner/repo`, not npm names.
             if [ "$UPDATE_POLICY" = 'stable-dependencies' ]; then
-              err=$(mktemp)
-              if manifest=$(gh api -H 'Accept: application/vnd.github.raw+json' \
-                "/repos/$REPO/contents/package.json?ref=$HEAD_SHA" 2> "$err"); then
-                trusted=$(jq -r --arg pkg "$package" \
-                  'if type != "object" then error("manifest is not an object")
-                    elif has("trustedDependencies") then
-                      .trustedDependencies |
-                        if type == "array" and all(.[]; type == "string")
-                        then any(.[]; . == $pkg)
-                        else error("trustedDependencies is not an array of strings") end
-                    else false end' \
-                  <<< "$manifest") || trusted=unreadable
-                case "$trusted" in
-                  false) ;;
-                  true)
-                    echo "$package is listed in trustedDependencies and can run install scripts; not auto-merging."
-                    echo "skip=true" >> "$GITHUB_OUTPUT"
-                    exit 0
-                    ;;
-                  *)
-                    echo "Cannot read trustedDependencies from package.json at $HEAD_SHA; not auto-merging."
-                    echo "skip=true" >> "$GITHUB_OUTPUT"
-                    exit 0
-                    ;;
-                esac
-              elif grep -q 'HTTP 404' "$err"; then
-                # A 404 also means the token cannot read contents or the ref did
-                # not resolve. Believe "no package.json" only when the commit's
-                # root tree lists the entries and package.json is not among them.
-                if ! has_manifest=$(gh api "/repos/$REPO/git/trees/$HEAD_SHA" | jq -r \
-                  'if .truncated == false then any(.tree[]; .path == "package.json")
-                    else error("root tree listing is incomplete") end'); then
-                  echo "package.json returned 404 at $HEAD_SHA and the root tree could not be read; not auto-merging."
-                  echo "skip=true" >> "$GITHUB_OUTPUT"
-                  exit 0
-                fi
-                if [ "$has_manifest" != 'false' ]; then
-                  echo "package.json is in the root tree at $HEAD_SHA but could not be read; not auto-merging."
-                  echo "skip=true" >> "$GITHUB_OUTPUT"
-                  exit 0
-                fi
-              else
-                echo "Cannot fetch package.json at $HEAD_SHA: $(cat "$err"); not auto-merging."
+              if ! root_files=$(gh api "/repos/$REPO/git/trees/$HEAD_SHA" | jq -r \
+                'if .truncated == false then [.tree[] | select(.type == "blob") | .path] | .[]
+                  else error("root tree listing is incomplete") end'); then
+                echo "Cannot list the root files at $HEAD_SHA; not auto-merging."
                 echo "skip=true" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
+              if ! grep -qxE 'bun\.lockb?' <<< "$root_files"; then
+                echo "No root bun.lock or bun.lockb at $HEAD_SHA, so this is not a Bun project; not auto-merging."
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              if ! manifest=$(gh api -H 'Accept: application/vnd.github.raw+json' \
+                "/repos/$REPO/contents/package.json?ref=$HEAD_SHA"); then
+                echo "Cannot read package.json at $HEAD_SHA; not auto-merging."
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              trusted=$(jq -r --arg pkg "$package" \
+                'if type != "object" then error("manifest is not an object")
+                  elif has("trustedDependencies") then
+                    .trustedDependencies |
+                      if type == "array" and all(.[]; type == "string")
+                      then any(.[]; . == $pkg)
+                      else error("trustedDependencies is not an array of strings") end
+                  else "absent" end' \
+                <<< "$manifest") || trusted=unreadable
+              case "$trusted" in
+                false) ;;
+                true)
+                  echo "$package is listed in trustedDependencies and can run install scripts; not auto-merging."
+                  echo "skip=true" >> "$GITHUB_OUTPUT"
+                  exit 0
+                  ;;
+                absent)
+                  echo "package.json has no trustedDependencies, so Bun runs install scripts for its built-in list; not auto-merging."
+                  echo "skip=true" >> "$GITHUB_OUTPUT"
+                  exit 0
+                  ;;
+                *)
+                  echo "Cannot read trustedDependencies from package.json at $HEAD_SHA; not auto-merging."
+                  echo "skip=true" >> "$GITHUB_OUTPUT"
+                  exit 0
+                  ;;
+              esac
             fi
             echo "Stable patch/minor bump: $from -> $to. Eligible for auto-merge."
             echo "package=$package" >> "$GITHUB_OUTPUT"
