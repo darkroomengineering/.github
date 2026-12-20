@@ -180,10 +180,16 @@ the base tip with the head and scans the `bun.lock` patch for any name in either
 list. The patch must be present and complete: a missing or omitted patch, a
 comparison at the 300-file cap, or added and removed line counts that differ from
 the file's `additions` and `deletions` hold the bump back, and no added or
-removed line may contain `"<listed name>@`. Immediately before `gh pr merge`,
-the merge step reads the PR's base branch name and the base tip again, and holds
-the bump back if either changed (a retargeted PR keeps its head and the recorded
-tip but merges somewhere else). The
+removed line may contain `"<listed name>@` (a package record) or
+`"<listed name>":` (a dependency key; a dependency that switches between two
+versions of a listed package already in the lockfile changes only that mapping
+line, so any changed mapping line for a listed name holds the bump back, which
+is the conservative side). The PR's base branch must be the repository's default
+branch (read from the repository, since a default is not always `main`), both
+when validation records the base and again immediately before `gh pr merge`,
+where the merge step also reads the PR's base branch name and the base tip
+again and holds the bump back if any of them changed (a retargeted PR keeps its
+head and the recorded tip but merges somewhere else). The
 merge runs in the same job, with `--match-head-commit` and without `--auto`, so
 the window left between that check and the merge is seconds. A repository that
 wants Actions bumps merged automatically calls the workflow with
@@ -198,7 +204,9 @@ checks, and nothing beyond them is claimed:
   A signature alone would also cover a person who signs a commit that names
   Dependabot as author.
 - The repository activity feed for the head branch (`GET /repos/{repo}/activity`,
-  newest first, 100 entries) has as its newest `push`, `force_push` or
+  newest first, 100 entries; the ref is sent as a request field, so a branch name
+  holding `&` or `#` cannot bend the query, and the returned entries' `ref` is
+  checked) has as its newest `push`, `force_push` or
   `branch_creation` entry one whose `after` is the head SHA and whose actor is
   `dependabot[bot]`. An older Dependabot entry for the same SHA does not count: a
   person can force-push the branch back to an old Dependabot commit, and that
@@ -214,7 +222,7 @@ checks, and nothing beyond them is claimed:
 A head commit made or pushed by a person, an unverified commit, a missing or
 second name or a mismatch holds the bump back. This applies to both policies.
 
-The workflow requires a unique open, nondraft Dependabot PR from the same repository to `main`,
+The workflow requires a unique open, nondraft Dependabot PR from the same repository, to the repository's default branch,
 the exact current head, and a successful latest run and attempt of the CI
 workflow on that head. Actions-only changes require the complete paginated file list,
 including previous paths for renames. Merge uses `--match-head-commit` without

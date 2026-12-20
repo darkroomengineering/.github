@@ -79,8 +79,8 @@ jobs:
           if ! echo "$matches" | jq -e --arg repo "$REPO" \
             '.[0] | .user.login == "dependabot[bot]" and
               .head.repo.full_name == $repo and .base.repo.full_name == $repo and
-              .base.ref == "main" and .draft == false' > /dev/null; then
-            echo "PR must be a ready Dependabot PR from this repository to main."
+              .draft == false' > /dev/null; then
+            echo "PR must be a ready Dependabot PR from this repository."
             exit 0
           fi
           echo "number=$(echo "$matches" | jq -r '.[0].number')" >> "$GITHUB_OUTPUT"
@@ -160,20 +160,24 @@ jobs:
           fi
           # Who made the commit is not who pushed it: a person can push a commit
           # that Dependabot authored. The repository activity feed records the
-          # pusher of each ref update, so the head SHA must appear as a push,
-          # force push or branch creation by dependabot[bot].
+          # pusher of each ref update, so the head SHA must be the newest push,
+          # force push or branch creation on the head branch, by dependabot[bot].
+          # The ref goes in as a field, not into the URL: a branch name can hold
+          # `&` or `#`, which would cut or bend a query string.
           head_ref=$(printf '%s\n' "$pr_json" | jq -r '.headRefName')
-          if ! activity=$(gh api "/repos/$REPO/activity?ref=refs/heads/$head_ref&direction=desc&per_page=100"); then
+          if ! activity=$(gh api --method GET "/repos/$REPO/activity" \
+            -f ref="refs/heads/$head_ref" -f direction=desc -f per_page=100); then
             echo "Cannot read the push activity for $head_ref; not auto-merging."
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # Only the newest ref-changing entry counts: a person can force-push the
-          # branch back to an older Dependabot commit, and that old commit still
-          # has its own entry further down the feed. Newest first is the default
-          # order, asked for explicitly.
-          if ! printf '%s\n' "$activity" | jq -e --arg sha "$HEAD_SHA" \
-            '[.[] | select(.activity_type | IN("push", "force_push", "branch_creation"))] | first |
+          # Only the newest ref-changing entry on this ref counts: a person can
+          # force-push the branch back to an older Dependabot commit, and that
+          # old commit still has its own entry further down the feed. Entries
+          # for another ref are ignored, so a filter the API did not apply cannot
+          # lend its entries to this branch. Newest first, asked for explicitly.
+          if ! printf '%s\n' "$activity" | jq -e --arg sha "$HEAD_SHA" --arg ref "refs/heads/$head_ref" \
+            '[.[] | select(.ref == $ref and (.activity_type | IN("push", "force_push", "branch_creation")))] | first |
               .after == $sha and .actor.login == "dependabot[bot]"' > /dev/null; then
             echo "The newest push to $head_ref is not $HEAD_SHA by dependabot[bot]; not auto-merging."
             echo "skip=true" >> "$GITHUB_OUTPUT"
@@ -182,8 +186,17 @@ jobs:
 
           # The merge combines the head with the current base tip, so the base
           # tip is what package.json and the lockfile comparison are read from.
-          # The merge step checks that it has not moved.
+          # The merge step checks that it has not moved. Only the repository's
+          # default branch is a base worth merging into: a PR retargeted to a
+          # release or staging branch stays manual. The name is read from the
+          # repository, since a default is not always `main`.
           base_ref=$(printf '%s\n' "$pr_json" | jq -r '.baseRefName')
+          if ! default_branch=$(gh api "/repos/$REPO" --jq .default_branch) ||
+            [ -z "$default_branch" ] || [ "$base_ref" != "$default_branch" ]; then
+            echo "Cannot confirm that $base_ref is the repository default branch; not auto-merging."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if ! base_tip=$(gh api "/repos/$REPO/git/ref/heads/$base_ref" --jq .object.sha); then
             echo "Cannot resolve the tip of $base_ref; not auto-merging."
             echo "skip=true" >> "$GITHUB_OUTPUT"
@@ -301,7 +314,12 @@ jobs:
 
               # Bumping an unlisted package can also move a listed one that sits
               # below it in the lockfile. Read the bun.lock patch of the PR and
-              # skip when any added or removed line holds `"<trusted name>@`.
+              # skip when any added or removed line holds `"<trusted name>@` (a
+              # package record) or `"<trusted name>":` (a dependency key). The
+              # second catches a dependency that switches between two versions
+              # of a trusted package that are both already in the lockfile: only
+              # the mapping line changes. It also skips a bump that merely edits a
+              # mapping for a trusted name, which is the conservative side.
               # The patch has to be present and complete: a missing or omitted
               # patch, a comparison at the 300-file cap, or added and removed line
               # counts that differ from the file's own totals stays manual.
@@ -341,13 +359,13 @@ jobs:
               fi
               if ! moved=$(jq -r --argjson names "$trusted_names" "$patch_lines_def"'
                   patch_lines as $lines |
-                  first($names[] | select(. as $n | any($lines[]; contains("\"" + $n + "@")))) // empty' <<< "$lock_file"); then
+                  first($names[] | select(. as $n | any($lines[]; contains("\"" + $n + "@") or contains("\"" + $n + "\":")))) // empty' <<< "$lock_file"); then
                 echo "Cannot scan the bun.lock patch; not auto-merging."
                 echo "skip=true" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
               if [ -n "$moved" ]; then
-                echo "The bun.lock patch also changes $moved, which is in trustedDependencies; not auto-merging."
+                echo "The bun.lock patch also changes lines for $moved, which is in trustedDependencies; not auto-merging."
                 echo "skip=true" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
@@ -483,10 +501,16 @@ jobs:
           # moved since then stays manual. The merge below runs in this same job
           # without --auto, so what is left is a window of seconds.
           # A retargeted PR keeps its head SHA and the recorded tip but merges
-          # somewhere else, so the base branch name is read again too.
+          # somewhere else, so the PR's base name is read again, and it must
+          # still be the repository's default branch.
           if ! current_base=$(gh pr view "$PR" --repo "$REPO" --json baseRefName --jq .baseRefName) ||
             [ "$current_base" != "$BASE_REF" ]; then
             echo "The PR no longer targets $BASE_REF; not auto-merging."
+            exit 0
+          fi
+          if ! default_branch=$(gh api "/repos/$REPO" --jq .default_branch) ||
+            [ "$default_branch" != "$BASE_REF" ]; then
+            echo "$BASE_REF is no longer the default branch; not auto-merging."
             exit 0
           fi
           if ! current_tip=$(gh api "/repos/$REPO/git/ref/heads/$BASE_REF" --jq .object.sha) ||
