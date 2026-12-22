@@ -30,7 +30,7 @@ component does not enable it anywhere. Verify a real pull request and its
 observed check names before changing required checks or adopting merge automation.
 
 The Bun web action expects a root `package.json` with an exact stable
-`packageManager` pin such as `bun@1.3.5`, a text `bun.lock`, and working `build`
+`packageManager` pin such as `bun@1.5.0`, a text `bun.lock`, and working `build`
 and `check` scripts. It installs with `--frozen-lockfile`, caches `.next/cache`,
 builds, and runs `bun run check`. The project's check script must retain its
 lint, typecheck and test coverage; absent or failing scripts fail the job.
@@ -38,13 +38,12 @@ lint, typecheck and test coverage; absent or failing scripts fail the job.
 | Input | Accepted values | Default |
 | --- | --- | --- |
 | `node-version-file` | Empty, or `.node-version` to set Node before installation. | Empty |
-| `oxlint-annotations` | `true` to run the existing Oxlint annotation command, or `false`. | `false` |
 
 Use `darkroomengineering/.github/actions/bun-web-ci@<reviewed-full-commit-sha>`
 as a step after checkout. The caller owns its triggers, job names, read-only
 permissions, runner, timeout and cancellation policy. Keep browser tests and
-advisory jobs in the caller. For Satus, pass both inputs; for Lenis Showcase Admin,
-use the defaults. This action does not skip tests or accept arbitrary commands.
+advisory jobs in the caller. Projects that also run Node tools pass
+`node-version-file`. This action does not skip tests or accept arbitrary commands.
 
 ### Bun toolchain check
 

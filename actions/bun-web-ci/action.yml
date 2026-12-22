@@ -6,10 +6,6 @@ inputs:
     description: Optional .node-version file for projects that also run Node tools.
     required: false
     default: ''
-  oxlint-annotations:
-    description: Run the existing Oxlint annotation command before checks.
-    required: false
-    default: 'false'
 
 runs:
   using: composite
@@ -18,15 +14,10 @@ runs:
       shell: bash
       env:
         NODE_VERSION_FILE: ${{ inputs.node-version-file }}
-        OXLINT_ANNOTATIONS: ${{ inputs.oxlint-annotations }}
       run: |
         case "$NODE_VERSION_FILE" in
           ''|.node-version) ;;
           *) echo 'node-version-file must be empty or .node-version.'; exit 1 ;;
-        esac
-        case "$OXLINT_ANNOTATIONS" in
-          true|false) ;;
-          *) echo 'oxlint-annotations must be true or false.'; exit 1 ;;
         esac
         node -e '
           const { readFileSync } = require("node:fs")
@@ -62,11 +53,6 @@ runs:
     - name: Build
       shell: bash
       run: bun run build
-
-    - name: Lint annotations
-      if: inputs.oxlint-annotations == 'true'
-      shell: bash
-      run: bun oxlint --format=github --max-warnings=0
 
     - name: Run checks
       shell: bash
