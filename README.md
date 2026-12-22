@@ -62,10 +62,23 @@ repository and runs none of its code.
 | A script, hook or workflow runs `bun fmt` | A command that runs `prettier`, `oxfmt`, `biome format`, `biome check` or `biome ci`. A dependency on `prettier`, `prettier-plugin-*` or `oxfmt`. |
 | A script, hook or workflow runs `bun lint` | A command that runs `eslint`, `next lint`, `oxlint` or any `biome` command. A dependency on `eslint`, `eslint-config-*`, `@biomejs/biome`, `oxlint` or `oxlint-tsgolint`, or on an ESLint plugin that no lint config names. A `biome.json`. |
 | Either | `bun lint` or `bun fmt` without `--no-script`. `bun lint` without `--threads=<number>`, or without `--no-config-lookup` when the repository has no lint config. |
-| Always | An `oven-sh/setup-bun` step that is not pinned to a full commit SHA, or that installs Bun without an exact version. |
+| Always | An `oven-sh/setup-bun` step that is not pinned to a full commit SHA, or that installs Bun without an exact version. It reads the file in `bun-version-file`. |
 
-`oxfmt`, `oxlint` and `oxlint-tsgolint` can stay as dependencies when
-`.vscode/settings.json` or `.zed/settings.json` uses the oxc extension, which loads them.
+`oxfmt`, `oxlint` and `oxlint-tsgolint` can stay as dependencies when something uses them:
+
+- a tracked JavaScript or TypeScript file imports the package, as an `oxfmt.config.ts`
+  with `import { defineConfig } from 'oxfmt'` does, or runs `node_modules/.bin/<name>`;
+- `.vscode/settings.json` or `.zed/settings.json` uses the oxc extension, which loads them.
+
+A script that starts one of them another way, such as `bunx oxfmt` in a template
+string, still gets a warning for the dependency.
+
+A repository can move one tool and keep the other. One that formats with `bun fmt`
+and lints with `oxlint` gets no warnings about linting.
+
+When `bun lint` reads an ESLint config that extends packages such as
+`eslint-config-next`, it still needs `eslint` and those packages. They get a warning
+anyway. Run `bun lint --doctor` before removing them.
 
 It does not see tools started from inside another script file (`bun scripts/lint.ts`),
 through a wrapper package, or through a variable.
