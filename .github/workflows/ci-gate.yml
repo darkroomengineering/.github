@@ -7,7 +7,10 @@ name: ci-gate
 #
 # A repository whose own ruleset already requires a status check on the default
 # branch has its own enforced CI. The gate passes for it with a notice and does
-# not install or run anything.
+# not install or run the project.
+#
+# Every repository with a package.json also gets the Bun toolchain check. It only
+# warns: its steps continue on error, so neither a problem nor a failure blocks a PR.
 
 on:
   pull_request:
@@ -52,6 +55,32 @@ jobs:
         if: steps.own.outputs.enforced != 'true'
         with:
           persist-credentials: false
+
+      # The gate needs no files when the repository has its own CI, the toolchain check does.
+      - name: Check out files for the toolchain check
+        if: steps.own.outputs.enforced == 'true'
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Look for package.json
+        id: manifest
+        continue-on-error: true
+        shell: bash
+        run: |
+          if [ -n "$(git ls-files -- package.json '*/package.json')" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The workspace holds the target repository, so the action comes from this one by commit.
+      # Update the commit when actions/bun-toolchain changes.
+      - name: Check the Bun toolchain
+        if: steps.manifest.outputs.found == 'true'
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: darkroomengineering/.github/actions/bun-toolchain@7269ccbe7cfbd60ef30598dc6b7cc79d3f51fa76
 
       - name: Detect project
         id: detect

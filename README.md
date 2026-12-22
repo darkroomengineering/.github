@@ -18,6 +18,7 @@ CI components. Workflows and actions are not inherited by other repositories.
 | `.github/ISSUE_TEMPLATE/` | Default bug and feature issue templates, plus chooser config. |
 | `.github/FUNDING.yml` | Sponsor button configuration. |
 | `actions/bun-web-ci/action.yml` | Shared Bun installation, production build and project checks. |
+| `actions/bun-toolchain/action.yml` | Warns when a repository that formats or lints with Bun drifts back to another tool. |
 | `.github/workflows/dependabot-merge.yml` | Guarded merge workflow for explicitly selected Dependabot policies. |
 | `.github/workflows/bun-ci.yml` | Reusable lint, typecheck, build and test workflow for Bun projects. |
 | `.github/workflows/ci-gate.yml` | Org-required check on every default branch (see below). |
@@ -44,6 +45,62 @@ as a step after checkout. The caller owns its triggers, job names, read-only
 permissions, runner, timeout and cancellation policy. Keep browser tests and
 advisory jobs in the caller. For Satus, pass both inputs; for Lenis Showcase Admin,
 use the defaults. This action does not skip tests or accept arbitrary commands.
+
+### Bun toolchain check
+
+`actions/bun-toolchain` reports where a repository that formats with `bun fmt` or
+lints with `bun lint` has drifted back to another tool. The default-branch gate
+runs it on every pull request, in warning mode, for repositories with a `package.json`.
+Warnings never fail the gate.
+
+It reads tracked files only: every `package.json`, workflow and composite action,
+`lefthook.yml`, `.husky/*` and lint-staged configs. It installs nothing from the
+repository and runs none of its code.
+
+| Applies when | What it reports |
+| --- | --- |
+| A script, hook or workflow runs `bun fmt` | A command that runs `prettier`, `oxfmt`, `biome format`, `biome check` or `biome ci`. A dependency on `prettier`, `prettier-plugin-*` or `oxfmt`. |
+| A script, hook or workflow runs `bun lint` | A command that runs `eslint`, `next lint`, `oxlint` or any `biome` command. A dependency on `eslint`, `eslint-config-*`, `@biomejs/biome`, `oxlint` or `oxlint-tsgolint`, or on an ESLint plugin that no lint config names. A `biome.json`, or an ESLint config that `bun lint` ignores. |
+| Either | `bun lint` or `bun fmt` without `--no-script`. `bun lint` without `--threads=<number>`, or without `--no-config-lookup` when the repository has no lint config. |
+| Always | An `oven-sh/setup-bun` step that is not pinned to a full commit SHA, or that installs Bun without an exact version. It reads the file in `bun-version-file`. |
+
+`oxfmt`, `oxlint` and `oxlint-tsgolint` can stay as dependencies when something uses them:
+
+- a tracked JavaScript or TypeScript file imports the package, as an `oxfmt.config.ts`
+  with `import { defineConfig } from 'oxfmt'` does, or runs `node_modules/.bin/<name>`;
+- `.vscode/settings.json` or `.zed/settings.json` uses the oxc extension, which loads them.
+
+A script that starts one of them another way, such as `bunx oxfmt` in a template
+string, still gets a warning for the dependency.
+
+A repository can move one tool and keep the other. One that formats with `bun fmt`
+and lints with `oxlint` gets no warnings about linting.
+
+`bun lint` can read an ESLint config, and then needs `eslint` and the packages that
+config loads. They can stay while that is the case: `eslint` when `bun lint` reads an
+ESLint config, and `eslint-config-*` and plugins when a config it reads names them. An
+oxlint config in the same folder or above makes `bun lint` ignore the ESLint config, so
+the check then reports the ESLint config and its packages as leftovers. A `[lint]`
+section in `bunfig.toml` does not: Bun merges it with the ESLint config.
+
+It does not see tools started from inside another script file (`bun scripts/lint.ts`),
+through a wrapper package, or through a variable.
+
+To make problems fail, run the action after checkout in the repository's own CI,
+and make that job a required check:
+
+```yaml
+- uses: darkroomengineering/.github/actions/bun-toolchain@<reviewed-full-commit-sha>
+  with:
+    enforce: 'true'
+```
+
+| Input | Accepted values | Default |
+| --- | --- | --- |
+| `enforce` | `true` to fail on problems, or `false` to warn. | `false` |
+
+Put it after the job's own `setup-bun` step. It uses that Bun when it is 1.5.0 or
+newer, and otherwise adds Bun 1.5.0 to the job's `PATH`.
 
 ### Bun CI workflow
 
@@ -126,13 +183,19 @@ Other repositories pass with a notice. Production builds stay with Vercel previe
 which carry each project's environment variables.
 
 A repository with its own CI makes that CI a required status check in its own
-ruleset for the default branch. The gate then passes with a notice and installs
-and runs nothing. A file in the repository does not count: only a required check
+ruleset for the default branch. The gate then passes with a notice and does not
+install or run the project. A file in the repository does not count: only a required check
 does, so a repository cannot leave the gate without enforced CI. The gate still
 starts a job, and GitHub bills each job as at least one minute. To save that
 minute too, an owner names the repository in the ruleset's exclusions.
 
+Every repository with a `package.json` also gets the [Bun toolchain check](#bun-toolchain-check)
+in warning mode, including those with their own CI. No problem it finds, and no
+failure of the check itself, fails the gate.
+
 Every change to `ci-gate.yml` changes the gate for the whole organization.
+The gate loads the toolchain check from this repository at a full commit SHA, so a
+change to `actions/bun-toolchain` reaches the gate only when that SHA is updated.
 
 ## Dependabot merge policy
 
