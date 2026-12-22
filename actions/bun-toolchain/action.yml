@@ -1,0 +1,42 @@
+name: Bun toolchain
+description: Report where a repository that formats or lints with Bun has drifted back to another tool.
+
+inputs:
+  enforce:
+    description: Fail on problems. When false, problems are warnings and the step passes.
+    required: false
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    # A recent enough Bun that the job already installed stays the job's Bun.
+    # Commands start in the action's folder, so Bun does not load the repository's own config.
+    - name: Find Bun
+      id: find
+      shell: bash
+      run: |
+        cd "$GITHUB_ACTION_PATH"
+        bun=$(command -v bun || true)
+        if [ -n "$bun" ] && "$bun" --no-env-file -e 'process.exit(Bun.semver.satisfies(Bun.version, ">=1.5.0") ? 0 : 1)' 2>/dev/null; then
+          echo "path=$bun" >> "$GITHUB_OUTPUT"
+        fi
+
+    # setup-bun replaces $HOME/.bun/bin/bun. Self-hosted runners share that file between
+    # jobs that need other versions, so this copy goes in the runner's own tool folder.
+    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      id: setup
+      if: steps.find.outputs.path == ''
+      env:
+        HOME: ${{ runner.tool_cache }}/bun-toolchain
+      with:
+        bun-version: 1.5.0
+
+    - name: Check the Bun toolchain
+      shell: bash
+      env:
+        BUN: ${{ steps.find.outputs.path || steps.setup.outputs.bun-path }}
+        ENFORCE: ${{ inputs.enforce }}
+      run: |
+        cd "$GITHUB_ACTION_PATH"
+        "$BUN" --no-env-file check.ts "$GITHUB_WORKSPACE"
