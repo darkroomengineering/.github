@@ -38,7 +38,6 @@ lint, typecheck and test coverage; absent or failing scripts fail the job.
 | Input | Accepted values | Default |
 | --- | --- | --- |
 | `node-version-file` | Empty, or `.node-version` to set Node before installation. | Empty |
-| `oxlint-annotations` | `true` to run the existing Oxlint annotation command, or `false`. | `false` |
 
 Use `darkroomengineering/.github/actions/bun-web-ci@<reviewed-full-commit-sha>`
 as a step after checkout. The caller owns its triggers, job names, read-only
