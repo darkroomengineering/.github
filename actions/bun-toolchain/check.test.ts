@@ -31,7 +31,8 @@ function repository(files: Files, { track = true } = {}): string {
     mkdirSync(dirname(join(dir, file)), { recursive: true })
     writeFileSync(join(dir, file), typeof content === 'string' ? content : JSON.stringify(content, null, 2))
   }
-  Bun.spawnSync(['git', '-C', dir, 'init', '-q'])
+  // Without the sample hooks, which are slow to delete for hundreds of repositories.
+  Bun.spawnSync(['git', '-C', dir, 'init', '-q', '--template='])
   if (track) Bun.spawnSync(['git', '-C', dir, 'add', '-A', '-f'])
   return dir
 }
@@ -172,6 +173,50 @@ test('an ESLint plugin named in package.json `eslintConfig` is in use', () => {
   const plugins = { 'eslint-plugin-solid': '1', 'eslint-plugin-unused': '1' }
   const extra = { eslintConfig: { plugins: ['solid'], extends: ['plugin:solid/recommended'] }, devDependencies: plugins }
   expect(found({ 'package.json': { scripts: { lint: LINT }, ...extra } })).toEqual(['package.json:15 depends on `eslint-plugin-unused`'])
+})
+
+describe('ESLint packages stay while `bun lint` reads an ESLint config', () => {
+  const packages = { devDependencies: { eslint: '9', 'eslint-config-next': '16', 'eslint-plugin-solid': '1' } }
+  const eslintrc = { extends: ['next/core-web-vitals'], plugins: ['solid'] }
+  const files = (extra: object = packages, script = LINT): Files => ({ 'package.json': { scripts: { lint: script }, ...extra } })
+  const all = ['eslint', 'eslint-config-next', 'eslint-plugin-solid'].map((name, i) => `package.json:${6 + i} depends on \`${name}\``)
+
+  test.each<[string, string | object]>([
+    ['.eslintrc.json', eslintrc],
+    ['eslint.config.js', "const next = require('eslint-config-next/flat')\nconst solid = require('eslint-plugin-solid')"],
+    ['apps/web/.eslintrc.json', eslintrc],
+  ])('with %s', (file, content) => expect(found({ ...files(packages, `${LINT} --no-config-lookup`), [file]: content })).toEqual([]))
+  test('with `eslintConfig` in package.json', () => expect(check(files({ eslintConfig: eslintrc, ...packages }))).toEqual([]))
+  test('with a [lint] section in bunfig.toml, which Bun merges with the ESLint config', () => {
+    expect(check({ ...files(), '.eslintrc.json': eslintrc, 'bunfig.toml': '[lint.rules]\neqeqeq = "error"\n' })).toEqual([])
+  })
+  test('a package that the ESLint config does not name is still a problem', () => {
+    expect(found({ ...files(), '.eslintrc.json': { extends: ['next'] } })).toEqual([all[2] ?? ''])
+    expect(found({ ...files(), '.eslintrc.json': { plugins: ['solid'] } })).toEqual([all[1] ?? ''])
+  })
+  test('running eslint is still a problem', () => {
+    expect(found({ ...files(packages, `${LINT} && eslint .`), '.eslintrc.json': eslintrc })).toEqual(['package.json:3 runs `eslint`'])
+  })
+  test('without an ESLint config every package is a problem', () => {
+    expect(found({ ...files(packages, `${LINT} --no-config-lookup`) })).toEqual(all)
+    expect(found({ ...files(), 'bunfig.toml': '[lint]\n' })).toEqual(all)
+  })
+  test('an oxlint config wins, so the ESLint config and its packages are left over', () => {
+    expect(found({ ...files(), '.eslintrc.json': eslintrc, ...CONFIG })).toEqual(['.eslintrc.json:1 is not read by `bun lint`', ...all])
+    expect(found({ ...files(), 'apps/web/eslint.config.js': "require('eslint-config-next')", 'oxlint.config.ts': '' })).toEqual([
+      'apps/web/eslint.config.js:1 is not read by `bun lint`', ...all,
+    ])
+    expect(found({ ...files({ eslintConfig: eslintrc }), ...CONFIG })).toEqual(['package.json:5 is not read by `bun lint`'])
+  })
+  test('an oxlint config in another package does not win', () => {
+    expect(check({ ...files(), '.eslintrc.json': eslintrc, 'apps/web/.oxlintrc.json': '{}' })).toEqual([])
+  })
+  test.each(['--flavor=eslint', '-c .eslintrc.json', '--config=.eslintrc.json'])('`%s` picks the ESLint config', (flag) => {
+    expect(check({ ...files(packages, `${LINT} ${flag}`), '.eslintrc.json': eslintrc, ...CONFIG })).toEqual([])
+  })
+  test('a leftover ESLint config is not a problem while oxlint does the linting', () => {
+    expect(check({ ...formatOnly({ lint: 'oxlint' }, packages), '.eslintrc.json': eslintrc, ...CONFIG })).toEqual([])
+  })
 })
 
 describe('oxlint and oxfmt packages', () => {

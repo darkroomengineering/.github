@@ -16,7 +16,8 @@ interface Report {
   problems: Problem[]
 }
 
-const LINT_CONFIG = /(?:^|\/)(?:oxlint\.config\.\w+|\.oxlintrc\.jsonc?|eslint\.config\.\w+|\.eslintrc(?:\.\w+)?)$/
+const OXLINT_CONFIG = /(?:^|\/)(?:oxlint\.config\.\w+|\.oxlintrc\.jsonc?)$/
+const ESLINT_CONFIG = /(?:^|\/)(?:eslint\.config\.\w+|\.eslintrc(?:\.\w+)?)$/
 const BIOME_CONFIG = /(?:^|\/)\.?biome\.jsonc?$/
 const EXACT_VERSION = /^(?:bun-)?v?\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/
 
@@ -39,6 +40,9 @@ export function checkRepository(root: string): Report {
       else checkRetiredTool(repository, moved, command)
     }
     checkDependencies(repository, moved, lintConfigs)
+    for (const { file, line } of moved.lintsWithBun ? lintConfigs.unread : []) {
+      repository.report(file, line, 'is not read by `bun lint`, because an oxlint config wins over an ESLint config. Move the rules you need to the oxlint config and delete this one.')
+    }
   }
   if (moved.lintsWithBun) {
     for (const file of repository.files.filter((name) => BIOME_CONFIG.test(name))) {
@@ -88,25 +92,44 @@ function readBunVersion(repository: Repository, file: string): string | undefine
 
 interface LintConfigs {
   dirs: Set<string>
+  /** Contents of the configs that `bun lint` reads. */
   texts: string[]
+  readsEslint: boolean
+  /** ESLint configs that `bun lint` ignores because an oxlint config wins. */
+  unread: { file: string; line: number }[]
 }
 
-/** The configs `bun lint` looks for. */
+/** Finds the configs `bun lint` looks for, and the ones it ignores. */
 function readLintConfigs(repository: Repository): LintConfigs {
-  const configs: LintConfigs = { dirs: new Set(), texts: [] }
+  const configs: LintConfigs = { dirs: new Set(), texts: [], readsEslint: false, unread: [] }
+  const eslint: { file: string; line: number; text: string }[] = []
   for (const file of repository.files) {
     const isBunfig = basename(file) === 'bunfig.toml'
-    const text = isBunfig || LINT_CONFIG.test(file) ? repository.read(file) : undefined
+    const isEslint = ESLINT_CONFIG.test(file)
+    const text = isBunfig || isEslint || OXLINT_CONFIG.test(file) ? repository.read(file) : undefined
     if (text === undefined) continue
     const start = isBunfig ? text.search(/^\s*(?:\[+\s*lint\s*[.\]]|lint\s*[.=])/m) : 0
     if (start < 0) continue
     configs.dirs.add(dirname(file))
-    configs.texts.push(text.slice(start))
+    if (isEslint) eslint.push({ file, line: 1, text })
+    else configs.texts.push(text.slice(start))
   }
-  for (const [dir, { json }] of repository.manifests) {
+  for (const [dir, { file, text, json }] of repository.manifests) {
     if (json.eslintConfig === undefined) continue
     configs.dirs.add(dir)
-    configs.texts.push(JSON.stringify(json.eslintConfig))
+    eslint.push({ file, line: keyLine(text, 'eslintConfig'), text: JSON.stringify(json.eslintConfig) })
+  }
+
+  // An oxlint config in the same folder or above wins. A `[lint]` section in bunfig.toml is merged instead.
+  const oxlintDirs = new Set(repository.files.filter((file) => OXLINT_CONFIG.test(file)).map((file) => dirname(file)))
+  const picksEslint = repository.commands.some(({ call: { tool, args } }) => tool === 'bun lint' &&
+    (flagValue(args, ['--flavor']) === 'eslint' || ESLINT_CONFIG.test(flagValue(args, ['--config', '-c']) ?? '')))
+  for (const { file, line, text } of eslint) {
+    if (!picksEslint && ancestors(dirname(file)).some((dir) => oxlintDirs.has(dir))) configs.unread.push({ file, line })
+    else {
+      configs.readsEslint = true
+      configs.texts.push(text)
+    }
   }
   return configs
 }
@@ -163,14 +186,16 @@ function checkDependencies(repository: Repository, moved: Moved, configs: LintCo
   /** Why the package has to go, or undefined when it can stay. */
   const problemWith = (name: string): string | undefined => {
     const isFormatter = name === 'prettier' || name.startsWith('prettier-plugin-') || name === 'oxfmt'
-    const isPlugin = /^(?:@[^/]+\/)?eslint-plugin(?:-|$)/.test(name)
+    const isEslintPart = /^(?:@[^/]+\/)?eslint-plugin(?:-|$)|^eslint-config-/.test(name)
     const isOxlint = name === 'oxlint' || name === 'oxlint-tsgolint'
-    const isLinter = isPlugin || isOxlint || name === 'eslint' || name.startsWith('eslint-config-') || name === '@biomejs/biome'
+    const isLinter = isEslintPart || isOxlint || name === 'eslint' || name === '@biomejs/biome'
     if (!(isFormatter && moved.formatsWithBun) && !(isLinter && moved.lintsWithBun)) return undefined
     const isOxc = isOxlint || name === 'oxfmt'
-    if ((isOxc && (editorUsesOxc || repository.usesPackage(name))) || (isPlugin && isLoaded(name, configs))) return undefined
+    if ((isOxc && (editorUsesOxc || repository.usesPackage(name))) || (isEslintPart && isLoaded(name, configs))) return undefined
+    if (name === 'eslint' && configs.readsEslint) return undefined
     let detail = ''
-    if (isPlugin) detail = ' and no lint config loads this plugin'
+    if (isEslintPart) detail = ', and no config that `bun lint` reads names this package'
+    if (name === 'eslint') detail = ', and `bun lint` reads no ESLint config here'
     if (isOxc) detail = ', and no code or editor setting here uses the package'
     return `depends on \`${name}\`, but this repo ${isFormatter ? 'formats' : 'lints'} with Bun${detail}. Remove it with \`bun remove ${name}\`.`
   }
@@ -184,11 +209,12 @@ function checkDependencies(repository: Repository, moved: Moved, configs: LintCo
   }
 }
 
-function isLoaded(plugin: string, configs: LintConfigs): boolean {
-  // Configs and presets often name a plugin without its prefix: `react`, `@scope/react`, `preset/sonarjs`.
-  const short = plugin.replace(/^eslint-plugin-|\/eslint-plugin$/, '').replace('/eslint-plugin-', '/')
+/** True when a config that `bun lint` reads names the ESLint plugin or shared config. */
+function isLoaded(name: string, configs: LintConfigs): boolean {
+  // Configs and presets often leave out the prefix: `react`, `@scope/react`, `preset/sonarjs`, `next/core-web-vitals`.
+  const short = name.replace(/^eslint-(?:plugin|config)-|\/eslint-plugin$/, '').replace('/eslint-plugin-', '/')
   const shortName = new RegExp(`(?<![\\w-])${escapeRegExp(short)}(?![\\w-])`)
-  return configs.texts.some((text) => text.includes(plugin) || shortName.test(text))
+  return configs.texts.some((text) => text.includes(name) || shortName.test(text))
 }
 
 /** True when an editor setting names the oxc extension or one of its language servers. */

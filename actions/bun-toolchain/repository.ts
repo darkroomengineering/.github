@@ -124,7 +124,7 @@ function keyIndex(text: string, section: string, key?: string): number {
   return start + Math.max(offset, 0)
 }
 
-export const keyLine = (text: string, section: string, key: string) => lineAt(text, keyIndex(text, section, key))
+export const keyLine = (text: string, section: string, key?: string) => lineAt(text, keyIndex(text, section, key))
 
 /** `path` seen from `dir`, or undefined when it is not known or leaves the repository. */
 function resolveDir(dir: string | undefined, path: string): string | undefined {
