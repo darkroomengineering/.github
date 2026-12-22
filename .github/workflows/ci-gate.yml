@@ -80,7 +80,7 @@ jobs:
         if: steps.manifest.outputs.found == 'true'
         continue-on-error: true
         timeout-minutes: 3
-        uses: darkroomengineering/.github/actions/bun-toolchain@ee2e867f85ab17d253e0beebd0743b0ffd6a6a2f
+        uses: darkroomengineering/.github/actions/bun-toolchain@7269ccbe7cfbd60ef30598dc6b7cc79d3f51fa76
 
       - name: Detect project
         id: detect
