@@ -13,7 +13,7 @@
 //  8. Warning mode fails the job, or enforcement passes it.
 
 import { afterAll, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { annotation, checkRepository } from './check'
@@ -141,9 +141,42 @@ describe('moved linting', () => {
   })
 })
 
-describe('oxlint and oxfmt packages for the editor', () => {
+describe('--cwd picks the package whose scripts apply', () => {
+  const web = (scripts: object, root: object = {}): Files => ({
+    ...CONFIG, 'package.json': { scripts: root }, 'apps/web/package.json': { scripts },
+  })
+  test.each(['bun --cwd apps/web lint', 'bun --cwd=apps/web lint'])('`%s` is Bun\'s linter when only the root has a lint script', (run) => {
+    const dir = repository({ ...web({}, { lint: 'eslint .' }), '.github/workflows/ci.yml': workflow(run) })
+    const report = checkRepository(dir)
+    expect(report.lintsWithBun).toBe(true)
+    expect(report.problems.map(({ file, message }) => `${file} ${message.split(' without')[0]}`)).toEqual([
+      '.github/workflows/ci.yml runs `bun lint`', 'package.json runs `eslint`, but this repo lints with Bun. Write `bun lint --no-script --threads=4`.',
+    ])
+  })
+  test('`bun --cwd apps/web lint` starts the script of apps/web', () => {
+    const dir = repository({ ...web({ lint: 'eslint .' }), '.github/workflows/ci.yml': workflow('bun --cwd apps/web lint') })
+    expect(checkRepository(dir)).toEqual({ formatsWithBun: false, lintsWithBun: false, problems: [] })
+  })
+  test('`bun lint --cwd apps/web` still starts the root script', () => {
+    const dir = repository({ ...web({}, { lint: 'eslint .' }), '.github/workflows/ci.yml': workflow('bun lint --cwd apps/web') })
+    expect(checkRepository(dir).lintsWithBun).toBe(false)
+  })
+  test.each(['bun --cwd apps/web eslint', 'bun run --cwd apps/web eslint'])('`%s` runs a script or the tool', (run) => {
+    const lint = { 'check:lint': LINT }
+    expect(check({ ...web({ eslint: 'true' }, lint), '.github/workflows/ci.yml': workflow(run) })).toEqual([])
+    expect(found({ ...web({}, { ...lint, eslint: 'true' }), '.github/workflows/ci.yml': workflow(run) })).toEqual(['.github/workflows/ci.yml:6 runs `eslint`'])
+  })
+})
+
+test('an ESLint plugin named in package.json `eslintConfig` is in use', () => {
+  const plugins = { 'eslint-plugin-solid': '1', 'eslint-plugin-unused': '1' }
+  const extra = { eslintConfig: { plugins: ['solid'], extends: ['plugin:solid/recommended'] }, devDependencies: plugins }
+  expect(found({ 'package.json': { scripts: { lint: LINT }, ...extra } })).toEqual(['package.json:15 depends on `eslint-plugin-unused`'])
+})
+
+describe('oxlint and oxfmt packages', () => {
   const packages = { devDependencies: { oxfmt: '0', oxlint: '1', 'oxlint-tsgolint': '7' } }
-  test('are problems without an editor that uses them', () => expect(check(moved({}, packages))).toHaveLength(3))
+  test('are problems when nothing uses them', () => expect(check(moved({}, packages))).toHaveLength(3))
   test.each([
     ['.vscode/settings.json', '{\n  // format on save\n  "editor.defaultFormatter": "oxc.oxc-vscode",\n}'],
     ['.vscode/settings.json', '{ "oxc.typeAware": true }'],
@@ -151,6 +184,29 @@ describe('oxlint and oxfmt packages for the editor', () => {
   ])('are allowed with %s %s', (file, text) => expect(check({ ...moved({}, packages), [file]: text })).toEqual([]))
   test('a comment about oxc does not count', () => {
     expect(check({ ...moved({}, packages), '.vscode/settings.json': '{\n  // oxc.oxc-vscode\n}' })).toHaveLength(3)
+  })
+  test.each([
+    ['oxfmt.config.ts', "import {\n  defineConfig,\n} from 'oxfmt'\nexport default defineConfig({})", 'oxfmt'],
+    ['oxlint.config.ts', 'import { defineConfig } from "oxlint"', 'oxlint'],
+    ['packages/rules/test/tester.ts', "import { RuleTester } from 'oxlint/plugins-dev'", 'oxlint'],
+    ['tools/run.cjs', "require('oxfmt')", 'oxfmt'],
+    ['test/format.test.ts', "Bun.spawnSync([join(repo, 'node_modules/.bin/oxfmt'), '--check'])", 'oxfmt'],
+  ])('%s keeps the package it uses', (file, text, name) => {
+    expect(check({ ...moved({}, { devDependencies: { [name]: '1' } }), [file]: text })).toEqual([])
+  })
+  test.each([
+    ['src/a.ts', "import x from 'oxfmt-extra'\nconst name = 'oxfmt'"],
+    ['README.md', "import { defineConfig } from 'oxfmt'"],
+  ])('%s that only mentions a package does not keep it', (file, text) => {
+    expect(found({ ...moved({}, { devDependencies: { oxfmt: '1' } }), [file]: text })).toEqual(['package.json:7 depends on `oxfmt`'])
+  })
+  test('a repository that formats with Bun and lints with oxlint gets no lint warnings', () => {
+    expect(check({
+      ...formatOnly({ lint: 'oxlint --type-aware', x: 'bun lint' }, { devDependencies: { ...packages.devDependencies, '@oxlint/plugins': '1', 'eslint-plugin-solid': '1' } }),
+      'oxfmt.config.ts': "import { defineConfig } from 'oxfmt'",
+      'oxlint.config.ts': "import { defineConfig } from 'oxlint'\nexport default defineConfig({ plugins: ['jsdoc'] })",
+      'lefthook.yml': 'pre-commit:\n  jobs:\n    - run: bun oxlint --fix {staged_files}\n',
+    })).toEqual([])
   })
   test('running them is still a problem', () => {
     expect(check({ ...moved({ x: 'oxlint && oxfmt' }, packages), '.vscode/settings.json': '{ "oxc.enable": true }' })).toHaveLength(2)
@@ -221,7 +277,7 @@ describe('setup-bun', () => {
     expect(problems[0]).toStartWith(`.github/workflows/ci.yml:6 uses \`oven-sh/setup-bun${ref}\``)
   })
   test('accepts a full SHA with a version comment', () => expect(ci(step(`@${SHA} # v2.2.0`))).toEqual([]))
-  test.each(['bun-version: 1.5.0', 'bun-version: "1.5.0"', 'bun-version-file: .bun-version', 'bun-version: ${{ matrix.bun }}'])(
+  test.each(['bun-version: 1.5.0', 'bun-version: "1.5.0"', 'bun-version-file: ${{ inputs.file }}', 'bun-version: ${{ matrix.bun }}'])(
     'accepts `%s`', (version) => expect(ci(step(`@${SHA}`, version), { 'package.json': {} })).toEqual([]))
   test.each(['latest', 'canary', '1.5', '1.x', '^1.5.0', '1'])('rejects `bun-version: %s`, even with a pinned packageManager', (version) => {
     const problems = ci(step(`@${SHA}`, `bun-version: ${version}`))
@@ -230,6 +286,40 @@ describe('setup-bun', () => {
   })
   test.each([{}, { packageManager: 'bun@^1.5.0' }, { packageManager: 'pnpm@9.0.0' }])('needs an exact version, not %p', (manifest) => {
     expect(ci(step(`@${SHA}`), { 'package.json': manifest })[0]).toContain('installs Bun without an exact version')
+  })
+  test.each<[string, string | object]>([
+    ['.bun-version', '1.5.0\n'],
+    ['.tool-versions', 'nodejs 24.1.0\nbun 1.5.0\n'],
+    ['package.json', { packageManager: 'bun@1.5.0' }],
+    ['package.json', { engines: { bun: '1.5.0' } }],
+    ['apps/web/package.json', { packageManager: 'bun@1.5.0' }],
+  ])('accepts an exact version in %s %p', (file, content) => {
+    expect(ci(step(`@${SHA}`, `bun-version-file: ${file}`), { [file]: content })).toEqual([])
+    expect(ci(step(`@${SHA}`, `bun-version-file: ./${file}`), { [file]: content })).toEqual([])
+  })
+  test.each<[string, string | object, string]>([
+    ['.bun-version', 'latest\n', 'latest'],
+    ['.tool-versions', 'nodejs 24.1.0\nbun 1.5\n', '1.5'],
+    ['package.json', { packageManager: 'bun@^1.5.0' }, '^1.5.0'],
+    ['package.json', { engines: { bun: '>=1.5.0' } }, '>=1.5.0'],
+  ])('rejects a loose version in %s %p', (file, content, version) => {
+    const problems = ci(step(`@${SHA}`, `bun-version-file: ${file}`), { [file]: content })
+    expect(problems).toHaveLength(1)
+    expect(problems[0]).toStartWith(`.github/workflows/ci.yml:8 installs Bun \`${version}\` from ${file},`)
+  })
+  test('a version file that is not tracked, or names no Bun, falls back to package.json like setup-bun does', () => {
+    const files = { '.tool-versions': 'nodejs 24.1.0\n' }
+    for (const file of ['.bun-version', '.tool-versions', 'versions.txt']) {
+      expect(ci(step(`@${SHA}`, `bun-version-file: ${file}`), { ...PINNED, ...files })).toEqual([])
+      expect(ci(step(`@${SHA}`, `bun-version-file: ${file}`), { 'package.json': {}, ...files })[0]).toContain('installs Bun without an exact version')
+    }
+  })
+  test('a shared action or workflow reads the version file of its caller', () => {
+    const action = `runs:\n  using: composite\n  steps:\n    - uses: oven-sh/setup-bun@${SHA}\n      with:\n        bun-version-file: package.json\n`
+    expect(check({ 'actions/web/action.yml': action })).toEqual([])
+    const reusable = step(`@${SHA}`, 'bun-version-file: package.json').replace('on: push', 'on:\n  workflow_call:')
+    expect(ci(reusable, {})).toEqual([])
+    expect(ci(reusable, { 'package.json': { packageManager: 'bun@1.x' } })).toHaveLength(1)
   })
   test('is checked in composite actions', () => {
     const action = `name: Setup\nruns:\n  using: composite\n  steps:\n    - uses: oven-sh/setup-bun@v2\n`
@@ -363,6 +453,15 @@ describe('repositories and files the check cannot use', () => {
   })
   test.each(['', 'jobs:', 'jobs: 1', 'jobs: { a: null }', 'jobs: { a: { steps: [null, 1, { run: 2 }] } }'])('a workflow with `%s` does not crash', (text) => {
     expect(check({ '.github/workflows/ci.yml': text })).toEqual([])
+  })
+  test('a file that cannot be read is reported, a deleted one is not', () => {
+    const dir = repository({ ...moved(), 'a/package.json': '{}', 'b/package.json': '{}', 'lefthook.yml': 'a: 1' })
+    rmSync(join(dir, 'a'), { recursive: true })
+    chmodSync(join(dir, 'b/package.json'), 0)
+    chmodSync(join(dir, 'lefthook.yml'), 0)
+    expect(checkRepository(dir).problems).toEqual(['b/package.json', 'lefthook.yml'].map((file) => ({
+      file, line: 1, message: 'could not be read, so it was not checked (EACCES). Fix the file or its permissions.',
+    })))
   })
   test('untracked files, node_modules and links are not read', () => {
     expect(checkRepository(repository(moved({ x: 'eslint .' }), { track: false })).problems).toEqual([])

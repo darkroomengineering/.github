@@ -25,8 +25,11 @@ export interface SetupBunStep {
   ref: string
   version: string
   versionLine: number
-  /** The version comes from a file or a download URL. */
-  hasOtherSource: boolean
+  versionFile: string
+  /** `bun-download-url` replaces the version. */
+  hasDownloadUrl: boolean
+  /** Other repositories run this step on their own files. */
+  isShared: boolean
 }
 
 interface Manifest {
@@ -158,10 +161,24 @@ export class Repository {
       // A symbolic link can point outside the repository.
       if (!lstatSync(join(this.root, file)).isFile()) return undefined
       return readFileSync(join(this.root, file), 'utf8').replace(/^\uFEFF/, '')
-    } catch {
+    } catch (error) {
+      const code = isObject(error) ? asString(error.code) : ''
       // Tracked but deleted in the working tree.
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        this.report(file, 1, `could not be read, so it was not checked (${code || String(error)}). Fix the file or its permissions.`)
+      }
       return undefined
     }
+  }
+
+  /** True when a tracked JavaScript or TypeScript file imports the package or runs its program. */
+  usesPackage(name: string): boolean {
+    const imported = `(from|import|require\\(|resolve\\(|import\\()[[:space:]]*["']${name}["'/]`
+    const pattern = `${imported}|node_modules/\\.bin/${name}["'\`[:space:]]`
+    const files = ['js', 'jsx', 'cjs', 'mjs', 'ts', 'tsx', 'cts', 'mts'].map((extension) => `*.${extension}`)
+    const result = Bun.spawnSync(['git', '-C', this.root, 'grep', '-qIE', '-e', pattern, '--', ...files, ':(exclude,glob)**/node_modules/**'])
+    if (result.exitCode > 1) throw new Error(`git grep failed: ${result.stderr.toString().trim()}`)
+    return result.exitCode === 0
   }
 
   parse(file: string, text: string, format: 'JSON' | 'YAML'): unknown {
@@ -202,7 +219,7 @@ export class Repository {
       if (!isObject(document)) return
       const yaml = new YamlLines(text)
       if (WORKFLOW.test(file)) this.addWorkflow(file, yaml, document)
-      else if (ACTION.test(file)) this.addSteps(file, yaml, asObject(document.runs).steps, '.')
+      else if (ACTION.test(file)) this.addSteps(file, yaml, asObject(document.runs).steps, '.', true)
       else this.addLefthook(file, yaml, document, '.')
     } else if (HUSKY.test(file)) this.addScript(file, text, dirname(dirname(file)), (at) => lineAt(text, at))
     else if (/\.[cm]?[jt]s$/.test(file)) {
@@ -217,7 +234,7 @@ export class Repository {
     let dir = startDir
     for (const { words, at } of splitShell(script)) {
       if (words[0] === 'cd') dir = resolveDir(dir, words[1] ?? '~')
-      for (const call of toolCalls(words, this.scriptsFor(dir))) {
+      for (const call of toolCalls(words, (cwd) => this.scriptsFor(cwd === undefined ? dir : resolveDir(dir, cwd)))) {
         this.commands.push({ file, line: lineOf(at), dir: call.cwd === undefined ? dir : resolveDir(dir, call.cwd), call })
       }
     }
@@ -241,8 +258,9 @@ export class Repository {
 
   private addWorkflow(file: string, yaml: YamlLines, workflow: Json) {
     const defaultDir = (value: Json) => asString(asObject(asObject(value.defaults).run)['working-directory'])
+    const isShared = /"workflow_call"/.test(JSON.stringify(workflow.on) ?? '')
     for (const job of Object.values(asObject(workflow.jobs)).filter(isObject)) {
-      this.addSteps(file, yaml, job.steps, defaultDir(job) || defaultDir(workflow) || '.')
+      this.addSteps(file, yaml, job.steps, defaultDir(job) || defaultDir(workflow) || '.', isShared)
       if (!/\/bun-ci\.ya?ml@/.test(asString(job.uses))) continue
       for (const [input, value] of Object.entries(asObject(job.with))) {
         if (BUN_CI_COMMANDS.has(input) && typeof value === 'string') this.addScript(file, value, '.', yaml.locate(input, value))
@@ -250,9 +268,9 @@ export class Repository {
     }
   }
 
-  private addSteps(file: string, yaml: YamlLines, steps: unknown, defaultDir: string) {
+  private addSteps(file: string, yaml: YamlLines, steps: unknown, defaultDir: string, isShared: boolean) {
     for (const step of (Array.isArray(steps) ? steps : []).filter(isObject)) {
-      if (typeof step.uses === 'string') this.addAction(file, yaml, step.uses, asObject(step.with))
+      if (typeof step.uses === 'string') this.addAction(file, yaml, step.uses, asObject(step.with), isShared)
       if (typeof step.run !== 'string') continue
       const lineOf = yaml.locate('run', step.run)
       // `shell: python` holds another language.
@@ -261,18 +279,24 @@ export class Repository {
     }
   }
 
-  private addAction(file: string, yaml: YamlLines, uses: string, inputs: Json) {
+  private addAction(file: string, yaml: YamlLines, uses: string, inputs: Json, isShared: boolean) {
     const line = yaml.locate('uses', uses)(0)
     const [name = '', ref = ''] = uses.split('@')
     if (name.toLowerCase() === 'oven-sh/setup-bun') {
       const version = String(inputs['bun-version'] ?? '')
+      const versionFile = asString(inputs['bun-version-file'])
+      let versionLine = line
+      if (version !== '') versionLine = yaml.locate('bun-version', version)(0)
+      else if (versionFile !== '') versionLine = yaml.locate('bun-version-file', versionFile)(0)
       this.setupBunSteps.push({
         file,
         line,
         ref,
         version,
-        versionLine: version === '' ? line : yaml.locate('bun-version', version)(0),
-        hasOtherSource: Boolean(inputs['bun-version-file'] || inputs['bun-download-url']),
+        versionLine,
+        versionFile,
+        hasDownloadUrl: Boolean(inputs['bun-download-url']),
+        isShared,
       })
     }
     // The shared web action runs `bun oxlint` for this input.

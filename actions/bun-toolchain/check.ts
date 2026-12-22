@@ -4,7 +4,7 @@
 //
 // It reads tracked files only and never runs anything from the repository.
 
-import { basename, dirname } from 'node:path/posix'
+import { basename, dirname, normalize } from 'node:path/posix'
 import {
   ancestors, asObject, asString, type Command, escapeRegExp, isDynamic, keyLine, type Problem, Repository, type SetupBunStep,
 } from './repository'
@@ -19,7 +19,6 @@ interface Report {
 const LINT_CONFIG = /(?:^|\/)(?:oxlint\.config\.\w+|\.oxlintrc\.jsonc?|eslint\.config\.\w+|\.eslintrc(?:\.\w+)?)$/
 const BIOME_CONFIG = /(?:^|\/)\.?biome\.jsonc?$/
 const EXACT_VERSION = /^(?:bun-)?v?\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/
-const EXACT_PACKAGE_MANAGER = /^bun@\d+\.\d+\.\d+(?:[-+].+)?$/
 
 const FORMATTERS = new Set(['prettier', 'oxfmt', 'biome format', 'biome check', 'biome ci'])
 const LINTERS = new Set(['eslint', 'next lint', 'oxlint', 'biome lint', 'biome check', 'biome ci'])
@@ -59,13 +58,32 @@ function checkSetupBun(repository: Repository, step: SetupBunStep) {
   if (!/^[0-9a-f]{40}$/i.test(ref)) {
     repository.report(file, line, `uses \`oven-sh/setup-bun${ref && `@${ref}`}\`, which can change without a commit here. Write \`oven-sh/setup-bun@<40-character commit SHA> # vX.Y.Z\`.`)
   }
-  if (version !== '') {
-    if (version.includes('${{') || EXACT_VERSION.test(version)) return
-    repository.report(file, step.versionLine, `installs Bun \`${version}\`, which is not one exact version. Write \`bun-version: x.y.z\`, or \`bun-version-file: package.json\` with \`"packageManager": "bun@x.y.z"\`.`)
+  if (version.includes('${{') || step.versionFile.includes('${{') || step.hasDownloadUrl) return
+  const versionFile = normalize(step.versionFile)
+  // In a shared action or workflow, an untracked file belongs to the caller.
+  if (version === '' && step.versionFile !== '' && step.isShared && !repository.files.includes(versionFile)) return
+
+  const fromFile = version === '' && step.versionFile !== '' ? readBunVersion(repository, versionFile) : undefined
+  const given = version || fromFile
+  if (given) {
+    if (EXACT_VERSION.test(given)) return
+    const source = fromFile ? ` from ${versionFile}` : ''
+    repository.report(file, step.versionLine, `installs Bun \`${given}\`${source}, which is not one exact version. Write \`bun-version: x.y.z\`, or \`bun-version-file: package.json\` with \`"packageManager": "bun@x.y.z"\`.`)
     return
   }
-  if (step.hasOtherSource || EXACT_PACKAGE_MANAGER.test(asString(repository.manifests.get('.')?.json.packageManager))) return
+  if (EXACT_VERSION.test(readBunVersion(repository, 'package.json') ?? '')) return
   repository.report(file, line, 'installs Bun without an exact version. Write `"packageManager": "bun@x.y.z"` in the root package.json, or `bun-version: x.y.z` in this step.')
+}
+
+/** The version setup-bun reads from a tracked file: a version file, `packageManager` or `engines.bun`. */
+function readBunVersion(repository: Repository, file: string): string | undefined {
+  if (basename(file) === 'package.json') {
+    const { packageManager, engines } = asObject(repository.manifests.get(dirname(file))?.json)
+    return asString(packageManager).split('bun@')[1] ?? asString(asObject(engines).bun)
+  }
+  if (!repository.files.includes(file)) return undefined
+  if (basename(file) === '.tool-versions') return /^bun\s+(.*)$/m.exec(repository.read(file) ?? '')?.[1]?.trim()
+  return basename(file) === '.bun-version' || basename(file) === '.bumrc' ? repository.read(file)?.trim() : undefined
 }
 
 interface LintConfigs {
@@ -85,7 +103,11 @@ function readLintConfigs(repository: Repository): LintConfigs {
     configs.dirs.add(dirname(file))
     configs.texts.push(text.slice(start))
   }
-  for (const [dir, { json }] of repository.manifests) if (json.eslintConfig !== undefined) configs.dirs.add(dir)
+  for (const [dir, { json }] of repository.manifests) {
+    if (json.eslintConfig === undefined) continue
+    configs.dirs.add(dir)
+    configs.texts.push(JSON.stringify(json.eslintConfig))
+  }
   return configs
 }
 
@@ -145,11 +167,11 @@ function checkDependencies(repository: Repository, moved: Moved, configs: LintCo
     const isOxlint = name === 'oxlint' || name === 'oxlint-tsgolint'
     const isLinter = isPlugin || isOxlint || name === 'eslint' || name.startsWith('eslint-config-') || name === '@biomejs/biome'
     if (!(isFormatter && moved.formatsWithBun) && !(isLinter && moved.lintsWithBun)) return undefined
-    const isForEditor = isOxlint || name === 'oxfmt'
-    if ((isForEditor && editorUsesOxc) || (isPlugin && isLoaded(name, configs))) return undefined
+    const isOxc = isOxlint || name === 'oxfmt'
+    if ((isOxc && (editorUsesOxc || repository.usesPackage(name))) || (isPlugin && isLoaded(name, configs))) return undefined
     let detail = ''
     if (isPlugin) detail = ' and no lint config loads this plugin'
-    if (isForEditor) detail = ' and no .vscode/settings.json or .zed/settings.json uses the oxc extension'
+    if (isOxc) detail = ', and no code or editor setting here uses the package'
     return `depends on \`${name}\`, but this repo ${isFormatter ? 'formats' : 'lints'} with Bun${detail}. Remove it with \`bun remove ${name}\`.`
   }
   for (const { file, text, json } of repository.manifests.values()) {

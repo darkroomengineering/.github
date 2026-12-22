@@ -235,8 +235,11 @@ export function flagValue(words: string[], names: string[]): string | undefined 
   return undefined
 }
 
-/** The linters and formatters one simple command runs. `scripts` are the package scripts it can start by name. */
-export function toolCalls(allWords: string[], scripts: ReadonlySet<string>): Call[] {
+/** Names of the package scripts that can be started from the current directory, or from `cwd` seen from it. */
+type ScriptLookup = (cwd?: string) => ReadonlySet<string>
+
+/** The linters and formatters one simple command runs. */
+export function toolCalls(allWords: string[], scripts: ScriptLookup): Call[] {
   const start = allWords.findIndex((word) => !PREFIXES.has(word) && !/^[A-Za-z_]\w*\+?=/.test(word))
   const program = allWords[start]
   if (program === undefined) return []
@@ -294,19 +297,23 @@ export function toolCalls(allWords: string[], scripts: ReadonlySet<string>): Cal
   if (command === 'exec') return nested(rest.join(' '))
   // `npm run` starts package scripts only.
   if (name === 'npm') return []
+  // A `--cwd` in front of the script name picks the package. `bun lint --cwd web` still starts the script of this one.
+  const before = args.slice(0, index)
+  const cwdFlags = ['--cwd', '-C', '--dir']
   if (name === 'bun' && (command === 'lint' || command === 'fmt')) {
-    const before = args.slice(0, index)
     const flags = [...before, ...rest]
     if (flags.some((word) => INFO_FLAGS.has(flagName(word)))) return []
     const isFiltered = flagValue(before, ['--filter', '-F']) !== undefined
     return [{
       tool: `bun ${command}`,
       args: flags,
-      runsScript: !flags.includes('--no-script') && (isFiltered || scripts.has(command)),
+      runsScript: !flags.includes('--no-script') && (isFiltered || scripts(flagValue(before, cwdFlags)).has(command)),
       cwd: flagValue(flags, ['--cwd']),
     }]
   }
-  const target = command === 'run' ? rest.slice(firstPositional(rest, RUNNER_VALUES)) : args.slice(index)
+  const skipped = command === 'run' ? firstPositional(rest, RUNNER_VALUES) : 0
+  const target = command === 'run' ? rest.slice(skipped) : args.slice(index)
+  const cwd = flagValue([...before, ...rest.slice(0, skipped)], cwdFlags)
   // A package script is checked where package.json defines it.
-  return scripts.has(target[0] ?? '') ? [] : toolCalls(target, scripts)
+  return scripts(cwd).has(target[0] ?? '') ? [] : toolCalls(target, scripts)
 }
