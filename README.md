@@ -60,7 +60,7 @@ repository and runs none of its code.
 | Applies when | What it reports |
 | --- | --- |
 | A script, hook or workflow runs `bun fmt` | A command that runs `prettier`, `oxfmt`, `biome format`, `biome check` or `biome ci`. A dependency on `prettier`, `prettier-plugin-*` or `oxfmt`. |
-| A script, hook or workflow runs `bun lint` | A command that runs `eslint`, `next lint`, `oxlint` or any `biome` command. A dependency on `eslint`, `eslint-config-*`, `@biomejs/biome`, `oxlint` or `oxlint-tsgolint`, or on an ESLint plugin that no lint config names. A `biome.json`. |
+| A script, hook or workflow runs `bun lint` | A command that runs `eslint`, `next lint`, `oxlint` or any `biome` command. A dependency on `eslint`, `eslint-config-*`, `@biomejs/biome`, `oxlint` or `oxlint-tsgolint`, or on an ESLint plugin that no lint config names. A `biome.json`, or an ESLint config that `bun lint` ignores. |
 | Either | `bun lint` or `bun fmt` without `--no-script`. `bun lint` without `--threads=<number>`, or without `--no-config-lookup` when the repository has no lint config. |
 | Always | An `oven-sh/setup-bun` step that is not pinned to a full commit SHA, or that installs Bun without an exact version. It reads the file in `bun-version-file`. |
 
@@ -76,9 +76,12 @@ string, still gets a warning for the dependency.
 A repository can move one tool and keep the other. One that formats with `bun fmt`
 and lints with `oxlint` gets no warnings about linting.
 
-When `bun lint` reads an ESLint config that extends packages such as
-`eslint-config-next`, it still needs `eslint` and those packages. They get a warning
-anyway. Run `bun lint --doctor` before removing them.
+`bun lint` can read an ESLint config, and then needs `eslint` and the packages that
+config loads. They can stay while that is the case: `eslint` when `bun lint` reads an
+ESLint config, and `eslint-config-*` and plugins when a config it reads names them. An
+oxlint config in the same folder or above makes `bun lint` ignore the ESLint config, so
+the check then reports the ESLint config and its packages as leftovers. A `[lint]`
+section in `bunfig.toml` does not: Bun merges it with the ESLint config.
 
 It does not see tools started from inside another script file (`bun scripts/lint.ts`),
 through a wrapper package, or through a variable.
