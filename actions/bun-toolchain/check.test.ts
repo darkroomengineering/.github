@@ -11,6 +11,8 @@
 //  6. It reads something it must not: untracked files, node_modules, a link that leaves the repository.
 //  7. Text from the repository starts a workflow command of its own in the log.
 //  8. Warning mode fails the job, or enforcement passes it.
+//  9. It tells a repository to write a lint comment its linter does not read, or misses one that
+//     makes React Compiler skip a component.
 
 import { afterAll, describe, expect, test } from 'bun:test'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -474,6 +476,73 @@ jobs:
   })
   test('reads lint-staged in package.json', () => {
     expect(check(moved({}, { 'lint-staged': { '*.js': 'eslint --fix' } }))[0]).toStartWith('package.json:7 runs `eslint`')
+  })
+})
+
+describe('lint comments that switch React Compiler off', () => {
+  const NEXT_ON = { 'next.config.ts': 'export default { reactCompiler: true }' }
+  const NEXT_LINE = '// eslint-disable-next-line react-hooks/exhaustive-deps'
+  const withComment = (files: Files, comment = NEXT_LINE): Files => ({ ...moved(), ...files, 'src/a.tsx': `const a = 1\n${comment}\n` })
+
+  test('says what happens and what to write', () => {
+    expect(check(withComment(NEXT_ON))).toEqual([
+      'src/a.tsx:2 has an `eslint-disable-next-line react-hooks/exhaustive-deps` comment, so React Compiler skips the whole component or hook and it loses automatic memoization. Write `oxlint-disable-next-line react-hooks/exhaustive-deps` instead: the linter still obeys it and the compiler ignores it.',
+    ])
+  })
+  test('a comment that covers a block says how far it reaches', () => {
+    expect(check(withComment(NEXT_ON, '/* eslint-disable react-hooks/rules-of-hooks */'))).toEqual([
+      'src/a.tsx:2 has an `eslint-disable react-hooks/rules-of-hooks` comment, so React Compiler skips every component and hook from here to the matching `eslint-enable`, or to the end of the file, and they lose automatic memoization. Write `oxlint-disable react-hooks/rules-of-hooks` instead, and `oxlint-enable` where it ends: the linter still obeys it and the compiler ignores it.',
+    ])
+  })
+  test.each([
+    `  ${NEXT_LINE} -- runs once`, '/* eslint-disable-next-line react-hooks/exhaustive-deps */', '{/* eslint-disable-next-line react-hooks/rules-of-hooks */}',
+    'run() // eslint-disable-next-line react-hooks/exhaustive-deps', `log("it's") ${NEXT_LINE}`, `${NEXT_LINE} -- it's fine, isn't it`, '/*\n * eslint-disable react-hooks/exhaustive-deps\n */',
+    '// eslint-disable-next-line react-hooks/exhaustive-deps, no-console', '// runs once, so eslint-disable-next-line react-hooks/exhaustive-deps',
+  ])('finds %j', (comment) => expect(check(withComment(NEXT_ON, comment))).toHaveLength(1))
+  // The compiler does not skip a component for any of these.
+  test.each([
+    '// oxlint-disable-next-line react-hooks/exhaustive-deps', '/* oxlint-disable react-hooks/rules-of-hooks */',
+    '// eslint-disable-next-line no-console', '// eslint-disable-next-line', '// eslint-disable-next-line react-hooks/refs',
+    '// eslint-disable-line react-hooks/exhaustive-deps', '// eslint-disable-next-line no-console, react-hooks/exhaustive-deps',
+    '/* eslint-enable react-hooks/exhaustive-deps */', `const text = '${NEXT_LINE}'`, 'const rule = "eslint-disable react-hooks/exhaustive-deps"',
+    `const text = "  ${NEXT_LINE}"`, `write(\`  ${NEXT_LINE}\\n\`)`,
+  ])('leaves %j alone', (comment) => expect(check(withComment(NEXT_ON, comment))).toEqual([]))
+
+  test.each<[string, string | object]>([
+    ['next.config.ts', 'export default { experimental: { reactCompiler: { compilationMode: "annotation" } } }'],
+    ['next.config.mjs', 'const url = "https://a.b"; const config = {}; config.reactCompiler = true'],
+    ['next.config.js', 'const reactCompiler = true; module.exports = { reactCompiler }'],
+    ['apps/web/next.config.js', 'module.exports = { "reactCompiler": process.env.CI === "1" }'],
+    ['vite.config.ts', 'export default { plugins: [react({ babel: { plugins: ["babel-plugin-react-compiler"] } })] }'],
+    ['vite.config.mts', 'import react, { reactCompilerPreset } from "@vitejs/plugin-react"'],
+    ['babel.config.js', 'module.exports = { plugins: [["babel-plugin-react-compiler", {}]] }'],
+    ['.babelrc', '{ "plugins": ["babel-plugin-react-compiler"] }'],
+    ['app.json', { expo: { experiments: { reactCompiler: true } } }],
+    ['packages/ui/package.json', { devDependencies: { 'babel-plugin-react-compiler': '1.0.0' } }],
+  ])('%s turns the compiler on: %j', (file, content) => expect(check(withComment({ [file]: content }))).toHaveLength(1))
+  test.each<[string, string | object]>([
+    ['next.config.ts', 'export default { reactCompiler: false }'],
+    ['next.config.ts', 'export default { env: { label: "reactCompiler" } }'],
+    ['next.config.ts', 'export default {\n  // reactCompiler: true,\n  /* reactCompiler: true */\n}'],
+    ['app.json', { expo: { experiments: { reactCompiler: false } } }],
+    ['vite.config.ts', '// babel-plugin-react-compiler\nexport default {}'],
+    ['docs/notes.ts', 'export const reactCompiler = true'],
+    ['package.json', { scripts: { lint: LINT }, peerDependencies: { 'babel-plugin-react-compiler': '1.0.0' } }],
+  ])('%s leaves the compiler off: %j', (file, content) => expect(check(withComment({ [file]: content }))).toEqual([]))
+  test('Next.js ignores the installed plugin until its config turns the compiler on', () => {
+    const plugin = { devDependencies: { 'babel-plugin-react-compiler': '1.0.0' } }
+    const next = (config: string) => check({ ...withComment({ 'next.config.ts': config }), ...moved({}, plugin) })
+    expect(next('export default {}')).toEqual([])
+    expect(next('export default { reactCompiler: true }')).toHaveLength(1)
+  })
+  test('applies when oxlint does the linting, and not when ESLint or Biome does', () => {
+    const lint = (script: string) => check({ ...withComment(NEXT_ON), 'package.json': { scripts: { lint: script } } })
+    expect(lint('oxlint')).toHaveLength(1)
+    expect(lint('eslint .')).toEqual([])
+    expect(lint('biome lint')).toEqual([])
+  })
+  test('reads tracked source files only', () => {
+    expect(check({ ...withComment(NEXT_ON, ''), 'node_modules/a/a.js': NEXT_LINE, 'README.md': NEXT_LINE })).toEqual([])
   })
 })
 

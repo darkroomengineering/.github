@@ -171,14 +171,25 @@ export class Repository {
     }
   }
 
+  /** Lines that match an extended regular expression in tracked JavaScript and TypeScript files. */
+  searchCode(pattern: string): { file: string; line: number; text: string }[] {
+    const { output } = this.grepCode('-nzIE', pattern)
+    return [...output.matchAll(/^([^\0]+)\0(\d+)[\0:](.*)$/gm)]
+      .map(([, file = '', line, text = '']) => ({ file, line: Number(line), text }))
+  }
+
   /** True when a tracked JavaScript or TypeScript file imports the package or runs its program. */
   usesPackage(name: string): boolean {
     const imported = `(from|import|require\\(|resolve\\(|import\\()[[:space:]]*["']${name}["'/]`
-    const pattern = `${imported}|node_modules/\\.bin/${name}["'\`[:space:]]`
+    return this.grepCode('-qIE', `${imported}|node_modules/\\.bin/${name}["'\`[:space:]]`).found
+  }
+
+  private grepCode(flags: string, pattern: string): { found: boolean; output: string } {
     const files = ['js', 'jsx', 'cjs', 'mjs', 'ts', 'tsx', 'cts', 'mts'].map((extension) => `*.${extension}`)
-    const result = Bun.spawnSync(['git', '-C', this.root, 'grep', '-qIE', '-e', pattern, '--', ...files, ':(exclude,glob)**/node_modules/**'])
+    const result = Bun.spawnSync(['git', '-C', this.root, 'grep', flags, '--no-color', '-e', pattern, '--', ...files, ':(exclude,glob)**/node_modules/**'])
+    // 1 means that nothing matched.
     if (result.exitCode > 1) throw new Error(`git grep failed: ${result.stderr.toString().trim()}`)
-    return result.exitCode === 0
+    return { found: result.exitCode === 0, output: result.stdout.toString() }
   }
 
   parse(file: string, text: string, format: 'JSON' | 'YAML'): unknown {
