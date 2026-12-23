@@ -86,7 +86,7 @@ jobs:
         if: steps.manifest.outputs.found == 'true'
         continue-on-error: true
         timeout-minutes: 3
-        uses: darkroomengineering/.github/actions/bun-toolchain@ba5e56a5e5be273c7dddf36af95d4db8f8ffba90
+        uses: darkroomengineering/.github/actions/bun-toolchain@d083581e4b3413bac7f0f76e7658968b1a27daf6
 
       # Before any of the project's own code runs, because that code can change environment variables.
       # Only a number above zero blocks: a check that did not finish gives none, and an empty string

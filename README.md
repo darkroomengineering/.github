@@ -61,7 +61,7 @@ repository and runs none of its code.
 | --- | --- |
 | A script, hook or workflow runs `bun fmt` | A command that runs `prettier`, `oxfmt`, `biome format`, `biome check` or `biome ci`. A dependency on `prettier`, `prettier-plugin-*` or `oxfmt`. |
 | A script, hook or workflow runs `bun lint` | A command that runs `eslint`, `next lint`, `oxlint` or any `biome` command. A dependency on `eslint`, `eslint-config-*`, `@biomejs/biome`, `oxlint` or `oxlint-tsgolint`, or on an ESLint plugin that no lint config names. A `biome.json`, or an ESLint config that `bun lint` ignores. |
-| Either | `bun lint` or `bun fmt` without `--no-script`. `bun lint` without `--threads=<number>`, or without `--no-config-lookup` when the repository has no lint config. |
+| Either | `bun lint` or `bun fmt` without `--no-script`. `bun lint` without `--threads=<number>`, or in a repository with no lint config. `bun lint --init` adds one. |
 | React Compiler is on, and a script, hook or workflow runs `bun lint` or `oxlint` | A comment with `eslint-disable` or `eslint-disable-next-line` followed by `react-hooks/exhaustive-deps` or `react-hooks/rules-of-hooks`. |
 | Always | An `oven-sh/setup-bun` step that is not pinned to a full commit SHA, or that installs Bun without an exact version. It reads the file in `bun-version-file`. |
 
