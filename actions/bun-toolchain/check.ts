@@ -4,6 +4,7 @@
 //
 // It reads tracked files only and never runs anything from the repository.
 
+import { appendFileSync } from 'node:fs'
 import { basename, dirname, normalize } from 'node:path/posix'
 import {
   ancestors, asObject, asString, type Command, escapeRegExp, isDynamic, keyLine, type Problem, Repository, type SetupBunStep,
@@ -165,7 +166,7 @@ function checkBunCommand(repository: Repository, moved: Moved, configs: LintConf
     const hasConfig = dir === undefined || ancestors(dir).some((parent) => configs.dirs.has(parent))
     const picksConfig = call.args.some((word) => ['--no-config-lookup', '--config', '-c'].includes(flagName(word)))
     if (!hasConfig && !picksConfig) {
-      missing.push({ flag: '--no-config-lookup', reason: 'this repo has no lint config, so one from a parent folder can apply' })
+      repository.report(file, line, 'runs `bun lint`, but this repo has no lint config, so nothing here says which rules apply. Run `bun lint --init`, which adds a `[lint]` section to bunfig.toml and keeps the default rules.')
     }
   }
   if (missing.length === 0) return
@@ -290,6 +291,8 @@ function main(): number {
     for (const problem of problems) console.log(annotation(level, problem))
     const answer = (value: boolean) => (value ? 'yes' : 'no')
     console.log(`Formats with Bun: ${answer(formatsWithBun)}. Lints with Bun: ${answer(lintsWithBun)}. Problems: ${problems.length}.`)
+    // Written last: a check that could not run gives no number, so the gate cannot block on it.
+    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `problems=${problems.length}\n`)
     return enforce === 'true' && problems.length > 0 ? 1 : 0
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)

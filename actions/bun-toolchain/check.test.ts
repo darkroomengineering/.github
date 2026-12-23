@@ -11,14 +11,16 @@
 //  6. It reads something it must not: untracked files, node_modules, a link that leaves the repository.
 //  7. Text from the repository starts a workflow command of its own in the log.
 //  8. Warning mode fails the job, or enforcement passes it.
-//  9. It tells a repository to write a lint comment its linter does not read, or misses one that
-//     makes React Compiler skip a component.
+//  9. The gate blocks a pull request because the check could not run, or stops blocking when it should.
+// 10. It tells a repository to write a lint comment its linter does not read, or misses one that
+//      makes React Compiler skip a component.
 
 import { afterAll, describe, expect, test } from 'bun:test'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { annotation, checkRepository } from './check'
+import { asObject } from './repository'
 
 const root = mkdtempSync(join(tmpdir(), 'bun-toolchain-'))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
@@ -279,7 +281,8 @@ describe('flags for bun lint and bun fmt', () => {
   })
   test('one message lists every missing flag', () => {
     expect(check({ 'package.json': { scripts: { x: 'bun lint' } } })).toEqual([
-      'package.json:3 runs `bun lint` without `--no-script`, `--threads=4`, `--no-config-lookup`: a package script named `lint` would run instead; it takes every CPU core; this repo has no lint config, so one from a parent folder can apply. Add them.',
+      'package.json:3 runs `bun lint`, but this repo has no lint config, so nothing here says which rules apply. Run `bun lint --init`, which adds a `[lint]` section to bunfig.toml and keeps the default rules.',
+      'package.json:3 runs `bun lint` without `--no-script`, `--threads=4`: a package script named `lint` would run instead; it takes every CPU core. Add them.',
     ])
   })
   test('`bun lint` that starts the script is ambiguous once linting moved', () => {
@@ -291,8 +294,11 @@ describe('flags for bun lint and bun fmt', () => {
 
 describe('lint config', () => {
   const files = { 'package.json': { scripts: { x: LINT } } }
-  test('is required, or the lookup must be off', () => {
-    expect(check(files)[0]).toContain('without `--no-config-lookup`')
+  test('is required, or the command must pick one', () => {
+    expect(check(files)).toHaveLength(1)
+    // `--no-config-lookup` also turns the default rules off, so it is not the advice.
+    expect(check(files)[0]).not.toContain('--no-config-lookup')
+    expect(check({ ...files, 'bunfig.toml': '[lint]\n' })).toEqual([])
     expect(check({ 'package.json': { scripts: { x: `${LINT} --no-config-lookup` } } })).toEqual([])
     expect(check({ 'package.json': { scripts: { x: `${LINT} -c tools/lint.json` } } })).toEqual([])
   })
@@ -615,5 +621,44 @@ describe('output', () => {
   test('text from the repository cannot start another workflow command', () => {
     expect(annotation('warning', { file: 'a,b:c\n::error::x', line: 1, message: '100%\n::error::y' })).toBe(
       '::warning file=a%2Cb%3Ac%0A%3A%3Aerror%3A%3Ax,line=1,title=Bun toolchain::a,b:c%0A::error::x:1: 100%25%0A::error::y')
+  })
+})
+
+describe('blocking in the default-branch gate', () => {
+  /** What the check writes for later steps, or undefined when it writes nothing. */
+  const output = (dir: string, enforce = 'false') => {
+    const file = join(root, `output-${count++}`)
+    Bun.spawnSync([process.execPath, join(import.meta.dir, 'check.ts'), dir], { env: { ...process.env, ENFORCE: enforce, GITHUB_OUTPUT: file } })
+    return existsSync(file) ? readFileSync(file, 'utf8') : undefined
+  }
+  test('the check gives later steps its number of problems, enforced or not', () => {
+    const dir = repository(moved({ x: 'eslint .', y: 'prettier .' }))
+    expect(output(dir)).toBe('problems=2\n')
+    expect(output(dir, 'true')).toBe('problems=2\n')
+    expect(output(repository(moved()))).toBe('problems=0\n')
+  })
+  test('a check that could not run gives no number', () => {
+    expect(output(mkdtempSync(join(root, 'plain-')))).toBeUndefined()
+  })
+
+  const read = (file: string) => asObject(Bun.YAML.parse(readFileSync(join(import.meta.dir, file), 'utf8')))
+  const { steps } = asObject(asObject(read('../../.github/workflows/ci-gate.yml').jobs).check)
+  const step = (name: string) => (Array.isArray(steps) ? steps : []).find((item) => asObject(item).name === name)
+  test('the action passes the number on', () => {
+    expect(read('action.yml').outputs).toMatchObject({ problems: { value: '${{ steps.check.outputs.problems }}' } })
+  })
+  test('only the number of problems can fail the gate, never the check itself', () => {
+    expect(step('Check the Bun toolchain')).toMatchObject({ id: 'toolchain', 'continue-on-error': true, 'timeout-minutes': 3 })
+    // A missing number is an empty string, which counts as 0 in this comparison.
+    expect(step('Decide whether the problems block')).toMatchObject({
+      if: "env.BLOCK_ON_TOOLCHAIN_PROBLEMS == 'true' && steps.toolchain.outputs.problems > 0",
+    })
+    expect(step('Block on Bun toolchain problems')).toMatchObject({ if: '${{ !cancelled() && steps.blocking.outputs.problems > 0 }}' })
+  })
+  test('the decision comes before any of the project\'s own code, which could change the switch', () => {
+    const names = (Array.isArray(steps) ? steps : []).map((item) => asObject(item).name)
+    const decision = names.indexOf('Decide whether the problems block')
+    expect(decision).toBe(names.indexOf('Check the Bun toolchain') + 1)
+    expect(decision).toBeLessThan(names.indexOf('Install dependencies'))
   })
 })

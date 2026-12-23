@@ -7,6 +7,11 @@ inputs:
     required: false
     default: 'false'
 
+outputs:
+  problems:
+    description: Number of problems found. Empty when the check could not run.
+    value: ${{ steps.check.outputs.problems }}
+
 runs:
   using: composite
   steps:
@@ -33,6 +38,7 @@ runs:
         bun-version: 1.5.0
 
     - name: Check the Bun toolchain
+      id: check
       shell: bash
       env:
         BUN: ${{ steps.find.outputs.path || steps.setup.outputs.bun-path }}
