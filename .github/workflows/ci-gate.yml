@@ -9,8 +9,9 @@ name: ci-gate
 # branch has its own enforced CI. The gate passes for it with a notice and does
 # not install or run the project.
 #
-# Every repository with a package.json also gets the Bun toolchain check. It only
-# warns: its steps continue on error, so neither a problem nor a failure blocks a PR.
+# Every repository with a package.json also gets the Bun toolchain check. Its problems
+# are warnings until BLOCK_ON_TOOLCHAIN_PROBLEMS is 'true'. The check itself continues
+# on error, so an outage or a crash in it never blocks a PR.
 
 on:
   pull_request:
@@ -23,6 +24,10 @@ permissions:
 concurrency:
   group: ci-gate-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
+
+env:
+  # The switch for the whole organization: 'true' makes Bun toolchain problems block pull requests.
+  BLOCK_ON_TOOLCHAIN_PROBLEMS: 'false'
 
 jobs:
   check:
@@ -77,10 +82,22 @@ jobs:
       # The workspace holds the target repository, so the action comes from this one by commit.
       # Update the commit when actions/bun-toolchain changes.
       - name: Check the Bun toolchain
+        id: toolchain
         if: steps.manifest.outputs.found == 'true'
         continue-on-error: true
         timeout-minutes: 3
-        uses: darkroomengineering/.github/actions/bun-toolchain@b385825b561e280abdd9a105e8a21e22c846bd06
+        uses: darkroomengineering/.github/actions/bun-toolchain@ba5e56a5e5be273c7dddf36af95d4db8f8ffba90
+
+      # Before any of the project's own code runs, because that code can change environment variables.
+      # Only a number above zero blocks: a check that did not finish gives none, and an empty string
+      # counts as 0 here.
+      - name: Decide whether the problems block
+        id: blocking
+        if: env.BLOCK_ON_TOOLCHAIN_PROBLEMS == 'true' && steps.toolchain.outputs.problems > 0
+        shell: bash
+        env:
+          PROBLEMS: ${{ steps.toolchain.outputs.problems }}
+        run: echo "problems=$PROBLEMS" >> "$GITHUB_OUTPUT"
 
       - name: Detect project
         id: detect
@@ -137,3 +154,13 @@ jobs:
       - name: Run ${{ steps.detect.outputs.script }}
         if: steps.detect.outputs.kind == 'bun'
         run: bun run ${{ steps.detect.outputs.script }}
+
+      # Last, so the project's own checks still report.
+      - name: Block on Bun toolchain problems
+        if: ${{ !cancelled() && steps.blocking.outputs.problems > 0 }}
+        shell: bash
+        env:
+          PROBLEMS: ${{ steps.blocking.outputs.problems }}
+        run: |
+          echo "::error title=Bun toolchain::Fix each \"Bun toolchain\" warning on this pull request ($PROBLEMS found): it names the file and line, and says what to write there."
+          exit 1
