@@ -10,7 +10,7 @@ name: ci-gate
 # not install or run the project.
 #
 # Every repository with a package.json also gets the Bun toolchain check. Its problems
-# are warnings until BLOCK_ON_TOOLCHAIN_PROBLEMS is 'true'. The check itself continues
+# block a PR while BLOCK_ON_TOOLCHAIN_PROBLEMS is 'true'. The check itself continues
 # on error, so an outage or a crash in it never blocks a PR.
 
 on:
@@ -27,7 +27,7 @@ concurrency:
 
 env:
   # The switch for the whole organization: 'true' makes Bun toolchain problems block pull requests.
-  BLOCK_ON_TOOLCHAIN_PROBLEMS: 'false'
+  BLOCK_ON_TOOLCHAIN_PROBLEMS: 'true'
 
 jobs:
   check:
