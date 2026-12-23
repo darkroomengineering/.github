@@ -53,7 +53,8 @@ runs it on every pull request, in warning mode, for repositories with a `package
 Warnings never fail the gate.
 
 It reads tracked files only: every `package.json`, workflow and composite action,
-`lefthook.yml`, `.husky/*` and lint-staged configs. It installs nothing from the
+`lefthook.yml`, `.husky/*`, lint-staged configs, lint and bundler configs, and the
+JavaScript and TypeScript files it searches for imports and lint comments. It installs nothing from the
 repository and runs none of its code.
 
 | Applies when | What it reports |
@@ -61,6 +62,7 @@ repository and runs none of its code.
 | A script, hook or workflow runs `bun fmt` | A command that runs `prettier`, `oxfmt`, `biome format`, `biome check` or `biome ci`. A dependency on `prettier`, `prettier-plugin-*` or `oxfmt`. |
 | A script, hook or workflow runs `bun lint` | A command that runs `eslint`, `next lint`, `oxlint` or any `biome` command. A dependency on `eslint`, `eslint-config-*`, `@biomejs/biome`, `oxlint` or `oxlint-tsgolint`, or on an ESLint plugin that no lint config names. A `biome.json`, or an ESLint config that `bun lint` ignores. |
 | Either | `bun lint` or `bun fmt` without `--no-script`. `bun lint` without `--threads=<number>`, or without `--no-config-lookup` when the repository has no lint config. |
+| React Compiler is on, and a script, hook or workflow runs `bun lint` or `oxlint` | A comment with `eslint-disable` or `eslint-disable-next-line` followed by `react-hooks/exhaustive-deps` or `react-hooks/rules-of-hooks`. |
 | Always | An `oven-sh/setup-bun` step that is not pinned to a full commit SHA, or that installs Bun without an exact version. It reads the file in `bun-version-file`. |
 
 `oxfmt`, `oxlint` and `oxlint-tsgolint` can stay as dependencies when something uses them:
@@ -81,6 +83,16 @@ ESLint config, and `eslint-config-*` and plugins when a config it reads names th
 oxlint config in the same folder or above makes `bun lint` ignore the ESLint config, so
 the check then reports the ESLint config and its packages as leftovers. A `[lint]`
 section in `bunfig.toml` does not: Bun merges it with the ESLint config.
+
+React Compiler skips a whole component or hook when it finds one of those comments, without an
+error, and components can render more often than they need to. The warning names the comment
+to write, which starts with `oxlint-disable`: Bun's linter and oxlint obey it, and the
+compiler ignores it. ESLint does not read it, so repositories that lint with ESLint or
+Biome get no warning. The compiler counts as on when:
+
+- `next.config.*`, `app.json` or `app.config.*` sets `reactCompiler`, and not to `false`;
+- a Babel, Vite or other bundler config names `babel-plugin-react-compiler` or `reactCompilerPreset`;
+- a `package.json` depends on `babel-plugin-react-compiler`, unless a `next.config.*` beside it leaves the compiler off.
 
 It does not see tools started from inside another script file (`bun scripts/lint.ts`),
 through a wrapper package, or through a variable.
