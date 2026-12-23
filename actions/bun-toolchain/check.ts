@@ -4,6 +4,7 @@
 //
 // It reads tracked files only and never runs anything from the repository.
 
+import { appendFileSync } from 'node:fs'
 import { basename, dirname, normalize } from 'node:path/posix'
 import {
   ancestors, asObject, asString, type Command, escapeRegExp, isDynamic, keyLine, type Problem, Repository, type SetupBunStep,
@@ -290,6 +291,8 @@ function main(): number {
     for (const problem of problems) console.log(annotation(level, problem))
     const answer = (value: boolean) => (value ? 'yes' : 'no')
     console.log(`Formats with Bun: ${answer(formatsWithBun)}. Lints with Bun: ${answer(lintsWithBun)}. Problems: ${problems.length}.`)
+    // Written last: a check that could not run gives no number, so the gate cannot block on it.
+    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `problems=${problems.length}\n`)
     return enforce === 'true' && problems.length > 0 ? 1 : 0
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
