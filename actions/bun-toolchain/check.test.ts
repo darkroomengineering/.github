@@ -281,7 +281,8 @@ describe('flags for bun lint and bun fmt', () => {
   })
   test('one message lists every missing flag', () => {
     expect(check({ 'package.json': { scripts: { x: 'bun lint' } } })).toEqual([
-      'package.json:3 runs `bun lint` without `--no-script`, `--threads=4`, `--no-config-lookup`: a package script named `lint` would run instead; it takes every CPU core; this repo has no lint config, so one from a parent folder can apply. Add them.',
+      'package.json:3 runs `bun lint`, but this repo has no lint config, so nothing here says which rules apply. Run `bun lint --init`, which adds a `[lint]` section to bunfig.toml and keeps the default rules.',
+      'package.json:3 runs `bun lint` without `--no-script`, `--threads=4`: a package script named `lint` would run instead; it takes every CPU core. Add them.',
     ])
   })
   test('`bun lint` that starts the script is ambiguous once linting moved', () => {
@@ -293,8 +294,11 @@ describe('flags for bun lint and bun fmt', () => {
 
 describe('lint config', () => {
   const files = { 'package.json': { scripts: { x: LINT } } }
-  test('is required, or the lookup must be off', () => {
-    expect(check(files)[0]).toContain('without `--no-config-lookup`')
+  test('is required, or the command must pick one', () => {
+    expect(check(files)).toHaveLength(1)
+    // `--no-config-lookup` also turns the default rules off, so it is not the advice.
+    expect(check(files)[0]).not.toContain('--no-config-lookup')
+    expect(check({ ...files, 'bunfig.toml': '[lint]\n' })).toEqual([])
     expect(check({ 'package.json': { scripts: { x: `${LINT} --no-config-lookup` } } })).toEqual([])
     expect(check({ 'package.json': { scripts: { x: `${LINT} -c tools/lint.json` } } })).toEqual([])
   })

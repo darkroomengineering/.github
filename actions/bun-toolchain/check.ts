@@ -166,7 +166,7 @@ function checkBunCommand(repository: Repository, moved: Moved, configs: LintConf
     const hasConfig = dir === undefined || ancestors(dir).some((parent) => configs.dirs.has(parent))
     const picksConfig = call.args.some((word) => ['--no-config-lookup', '--config', '-c'].includes(flagName(word)))
     if (!hasConfig && !picksConfig) {
-      missing.push({ flag: '--no-config-lookup', reason: 'this repo has no lint config, so one from a parent folder can apply' })
+      repository.report(file, line, 'runs `bun lint`, but this repo has no lint config, so nothing here says which rules apply. Run `bun lint --init`, which adds a `[lint]` section to bunfig.toml and keeps the default rules.')
     }
   }
   if (missing.length === 0) return
