@@ -50,7 +50,7 @@ advisory jobs in the caller. Projects that also run Node tools pass
 `actions/bun-toolchain` reports where a repository that formats with `bun fmt` or
 lints with `bun lint` has drifted back to another tool. The default-branch gate
 runs it on every pull request, in warning mode, for repositories with a `package.json`.
-Warnings never fail the gate.
+Warnings do not fail the gate until [blocking](#blocking-pull-requests) is on.
 
 It reads tracked files only: every `package.json`, workflow and composite action,
 `lefthook.yml`, `.husky/*`, lint-staged configs, lint and bundler configs, and the
@@ -97,8 +97,18 @@ Biome get no warning. The compiler counts as on for the whole repository when:
 It does not see tools started from inside another script file (`bun scripts/lint.ts`),
 through a wrapper package, or through a variable.
 
-To make problems fail, run the action after checkout in the repository's own CI,
-and make that job a required check:
+#### Blocking pull requests
+
+`BLOCK_ON_TOOLCHAIN_PROBLEMS` at the top of `ci-gate.yml` is the switch for every
+repository the gate covers. It is `'false'`. Set it to `'true'`, and a pull request in a
+repository with problems fails the gate with one sentence that says to fix the listed
+warnings. The project's own checks still run first and report as usual.
+
+Only a number of problems above zero blocks. When the check cannot install Bun, crashes
+or takes longer than three minutes, it gives no number and the gate passes.
+
+To make problems fail in one repository, or in one the gate does not cover, run the
+action after checkout in the repository's own CI, and make that job a required check:
 
 ```yaml
 - uses: darkroomengineering/.github/actions/bun-toolchain@<reviewed-full-commit-sha>
@@ -109,6 +119,8 @@ and make that job a required check:
 | Input | Accepted values | Default |
 | --- | --- | --- |
 | `enforce` | `true` to fail on problems, or `false` to warn. | `false` |
+
+The `problems` output holds the number of problems. It is empty when the check could not run.
 
 Put it after the job's own `setup-bun` step. It uses that Bun when it is 1.5.0 or
 newer, and otherwise adds Bun 1.5.0 to the job's `PATH`.
@@ -200,9 +212,9 @@ does, so a repository cannot leave the gate without enforced CI. The gate still
 starts a job, and GitHub bills each job as at least one minute. To save that
 minute too, an owner names the repository in the ruleset's exclusions.
 
-Every repository with a `package.json` also gets the [Bun toolchain check](#bun-toolchain-check)
-in warning mode, including those with their own CI. No problem it finds, and no
-failure of the check itself, fails the gate.
+Every repository with a `package.json` also gets the [Bun toolchain check](#bun-toolchain-check),
+including those with their own CI. Its problems are warnings unless
+[blocking](#blocking-pull-requests) is on. A failure of the check itself never fails the gate.
 
 Every change to `ci-gate.yml` changes the gate for the whole organization.
 The gate loads the toolchain check from this repository at a full commit SHA, so a
