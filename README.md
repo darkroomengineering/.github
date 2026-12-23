@@ -88,7 +88,7 @@ React Compiler skips a whole component or hook when it finds one of those commen
 error, and components can render more often than they need to. The warning names the comment
 to write, which starts with `oxlint-disable`: Bun's linter and oxlint obey it, and the
 compiler ignores it. ESLint does not read it, so repositories that lint with ESLint or
-Biome get no warning. The compiler counts as on when:
+Biome get no warning. The compiler counts as on for the whole repository when:
 
 - `next.config.*`, `app.json` or `app.config.*` sets `reactCompiler`, and not to `false`;
 - a Babel, Vite or other bundler config names `babel-plugin-react-compiler` or `reactCompilerPreset`;
