@@ -49,8 +49,8 @@ advisory jobs in the caller. Projects that also run Node tools pass
 
 `actions/bun-toolchain` reports where a repository that formats with `bun fmt` or
 lints with `bun lint` has drifted back to another tool. The default-branch gate
-runs it on every pull request, in warning mode, for repositories with a `package.json`.
-Warnings do not fail the gate until [blocking](#blocking-pull-requests) is on.
+runs it on every pull request for repositories with a `package.json`, and a problem
+[blocks the pull request](#blocking-pull-requests).
 
 It reads tracked files only: every `package.json`, workflow and composite action,
 `lefthook.yml`, `.husky/*`, lint-staged configs, lint and bundler configs, and the
@@ -100,9 +100,9 @@ through a wrapper package, or through a variable.
 #### Blocking pull requests
 
 `BLOCK_ON_TOOLCHAIN_PROBLEMS` at the top of `ci-gate.yml` is the switch for every
-repository the gate covers. It is `'false'`. Set it to `'true'`, and a pull request in a
-repository with problems fails the gate with one sentence that says to fix the listed
-warnings. The project's own checks still run first and report as usual.
+repository the gate covers. It is `'true'`: a pull request in a repository with problems
+fails the gate with one sentence that says to fix the listed warnings. The project's own
+checks still run first and report as usual. Set it to `'false'` to go back to warnings.
 
 Only a number of problems above zero blocks. When the check cannot install Bun, crashes
 or takes longer than three minutes, it gives no number and the gate passes.
@@ -213,8 +213,8 @@ starts a job, and GitHub bills each job as at least one minute. To save that
 minute too, an owner names the repository in the ruleset's exclusions.
 
 Every repository with a `package.json` also gets the [Bun toolchain check](#bun-toolchain-check),
-including those with their own CI. Its problems are warnings unless
-[blocking](#blocking-pull-requests) is on. A failure of the check itself never fails the gate.
+including those with their own CI. Its problems
+[block the pull request](#blocking-pull-requests). A failure of the check itself never fails the gate.
 
 Every change to `ci-gate.yml` changes the gate for the whole organization.
 The gate loads the toolchain check from this repository at a full commit SHA, so a
