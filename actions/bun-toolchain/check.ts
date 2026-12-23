@@ -26,7 +26,7 @@ const NEXT_CONFIG = /(?:^|\/)next\.config\.\w+$/
 const COMPILER_CONFIG = /(?:^|\/)(?:app\.(?:json|config\.\w+)|\.babelrc(?:\.\w+)?|(?:babel|vite|astro|electron\.vite|webpack|rspack|rsbuild|rollup|rolldown)\.config\.\w+)$/
 const COMPILER_PLUGIN = 'babel-plugin-react-compiler'
 /** The option in Next.js and Expo, unless it is switched off. */
-const COMPILER_OPTION = /\breactCompiler\b(?!["']?\s*[:=]\s*(?:false|null|undefined)\b)/
+const COMPILER_OPTION = /\breactCompiler(?:["']?\s*[:=](?!=|\s*(?:false|null|undefined)\b)|\s*[,}])/
 
 const FORMATTERS = new Set(['prettier', 'oxfmt', 'biome format', 'biome check', 'biome ci'])
 const LINTERS = new Set(['eslint', 'next lint', 'oxlint', 'biome lint', 'biome check', 'biome ci'])
@@ -241,15 +241,18 @@ function usesReactCompiler(repository: Repository): boolean {
     ['dependencies', 'devDependencies', 'optionalDependencies'].some((section) => COMPILER_PLUGIN in asObject(json[section])))
 }
 
-const withoutComments = (text: string) =>
-  text.replace(/(["'`])(?:\\[\s\S]|(?!\1)[^\\])*\1|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (token) => (token.startsWith('/') ? '' : token))
+const STRING_OR_COMMENT = /(["'`])(?:\\[\s\S]|(?!\1)[^\\])*\1|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/g
+const withoutComments = (text: string) => text.replace(STRING_OR_COMMENT, (token) => (token.startsWith('/') ? '' : token))
+const withoutStrings = (text: string) => text.replace(STRING_OR_COMMENT, (token) => (token.startsWith('/') ? token : ''))
 
 /** Finds the comments React Compiler looks for. It wants one of the rules directly after the directive. */
 function checkCompilerComments(repository: Repository) {
   const directive = 'eslint-disable(-next-line)? react-hooks/(exhaustive-deps|rules-of-hooks)'
-  // A quote before the comment marks a string, such as the text a code generator writes.
-  for (const { file, line, text } of repository.searchCode(`((^|[^"'\`])(//|/\\*)|^[[:space:]]*\\*).*${directive}`)) {
-    const comment = new RegExp(directive).exec(text)?.[0] ?? ''
+  for (const { file, line, text } of repository.searchCode(directive)) {
+    // The same text in a string is not a comment. A line that starts with `*` continues one.
+    const code = /^\s*\*/.test(text) ? `/*${text}` : withoutStrings(text)
+    const comment = new RegExp(`(?://|/\\*).*?(${directive})`).exec(code)?.[1]
+    if (comment === undefined) continue
     const isBlock = !comment.includes('-next-line')
     const effect = isBlock
       ? 'every component and hook from here to the matching `eslint-enable`, or to the end of the file, and they lose'

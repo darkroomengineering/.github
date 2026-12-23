@@ -496,7 +496,7 @@ describe('lint comments that switch React Compiler off', () => {
   })
   test.each([
     `  ${NEXT_LINE} -- runs once`, '/* eslint-disable-next-line react-hooks/exhaustive-deps */', '{/* eslint-disable-next-line react-hooks/rules-of-hooks */}',
-    'run() // eslint-disable-next-line react-hooks/exhaustive-deps', '/*\n * eslint-disable react-hooks/exhaustive-deps\n */',
+    'run() // eslint-disable-next-line react-hooks/exhaustive-deps', `log("it's") ${NEXT_LINE}`, `${NEXT_LINE} -- it's fine, isn't it`, '/*\n * eslint-disable react-hooks/exhaustive-deps\n */',
     '// eslint-disable-next-line react-hooks/exhaustive-deps, no-console', '// runs once, so eslint-disable-next-line react-hooks/exhaustive-deps',
   ])('finds %j', (comment) => expect(check(withComment(NEXT_ON, comment))).toHaveLength(1))
   // The compiler does not skip a component for any of these.
@@ -505,11 +505,13 @@ describe('lint comments that switch React Compiler off', () => {
     '// eslint-disable-next-line no-console', '// eslint-disable-next-line', '// eslint-disable-next-line react-hooks/refs',
     '// eslint-disable-line react-hooks/exhaustive-deps', '// eslint-disable-next-line no-console, react-hooks/exhaustive-deps',
     '/* eslint-enable react-hooks/exhaustive-deps */', `const text = '${NEXT_LINE}'`, 'const rule = "eslint-disable react-hooks/exhaustive-deps"',
+    `const text = "  ${NEXT_LINE}"`, `write(\`  ${NEXT_LINE}\\n\`)`,
   ])('leaves %j alone', (comment) => expect(check(withComment(NEXT_ON, comment))).toEqual([]))
 
   test.each<[string, string | object]>([
     ['next.config.ts', 'export default { experimental: { reactCompiler: { compilationMode: "annotation" } } }'],
     ['next.config.mjs', 'const url = "https://a.b"; const config = {}; config.reactCompiler = true'],
+    ['next.config.js', 'const reactCompiler = true; module.exports = { reactCompiler }'],
     ['apps/web/next.config.js', 'module.exports = { "reactCompiler": process.env.CI === "1" }'],
     ['vite.config.ts', 'export default { plugins: [react({ babel: { plugins: ["babel-plugin-react-compiler"] } })] }'],
     ['vite.config.mts', 'import react, { reactCompilerPreset } from "@vitejs/plugin-react"'],
@@ -520,6 +522,7 @@ describe('lint comments that switch React Compiler off', () => {
   ])('%s turns the compiler on: %j', (file, content) => expect(check(withComment({ [file]: content }))).toHaveLength(1))
   test.each<[string, string | object]>([
     ['next.config.ts', 'export default { reactCompiler: false }'],
+    ['next.config.ts', 'export default { env: { label: "reactCompiler" } }'],
     ['next.config.ts', 'export default {\n  // reactCompiler: true,\n  /* reactCompiler: true */\n}'],
     ['app.json', { expo: { experiments: { reactCompiler: false } } }],
     ['vite.config.ts', '// babel-plugin-react-compiler\nexport default {}'],
